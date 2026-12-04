@@ -1,4 +1,4 @@
-# Rebuild the verified v25-5-6-11-1 download recovery version from the recipe in this repository.
+# Build the pinned 11-1-1 source with reusable dependencies and bounded parallelism.
 name: Build AyuGram common group user messages v25-5-6-11-1-1
 permissions:
   contents: read
@@ -52,8 +52,8 @@ jobs:
         from pathlib import Path
         import re
 
-        SOURCE_SHA256 = "546fa9a39f489e9429b1bde0c2dccfe2da9adc0695f917571f2da282c98e7866"
-        EXPECTED = [[1,"pwsh","8ed1f914cbedcedbe56c82b542443be73562c5380f64292684d136c1bdf9c0ec"],[2,"pwsh","df636487cf18113ca9b4f7d66774d2a95f1c0a5b01ea83c1e5a1dc1cd60a46f7"],[4,"pwsh","320e701a7c9cf7cd4196b00b70ffa060d1417dbe82d5385648995a4eaa243372"],[5,"pwsh","06d9a5113920c041d195eb356f526d7e4fdf0ff94213e9ba11256d2175686282"],[6,"pwsh","b460d15f8cc98713629d72835afc33f15da63f050c46251712ce52b651513887"],[7,"pwsh","f7063c5cd4046ec130a0c4d88be6b63181ec45c26dcb3865dab0ac13cf325b67"],[8,"pwsh","2f846e18154a9d3914b26f866e67119985e1e8f5b0525746e15ee5ff8e44db40"],[9,"cmd","c1e265fe195d366a83add99ed5fbef35b924377f6dbca39620541c690d760274"],[10,"pwsh","7bee0d216c4a7f36a24ca9faa6b1056fd858ab8cf4c0acd303241931ce698592"],[11,"cmd","501ce47881fd24bdc4d50c339a6d22ab6ad54b3c34c9eb15b49158a7cf60dd5d"],[12,"pwsh","6f0dc812694a553701d79c26d1def2f7bf410e367390680bf2c1a1a2eb04182b"],[13,"cmd","81aee680d00bb01c28b8ac65ef78c2180d4e3a7447a54336d5f383250152a7d0"],[14,"pwsh","65a233231118157ee5f446ce7155775356ad154c4b23c4b469561a108f43e5c6"],[15,"cmd","6aeb6369c36cc24488530f5027e29d80c6426fac69f000429a737fcec95a0e08"],[16,"pwsh","37a11ce6c631aac1d18fe682214cb5a6165795da5918b4265ec264e5a6e4794f"]]
+        SOURCE_SHA256 = "45e26b4660f442e5b4e455413c1294908a5ef728159852d409521d21dfee6639"
+        EXPECTED = [[1,"pwsh","8ed1f914cbedcedbe56c82b542443be73562c5380f64292684d136c1bdf9c0ec"],[2,"pwsh","df636487cf18113ca9b4f7d66774d2a95f1c0a5b01ea83c1e5a1dc1cd60a46f7"],[4,"pwsh","1e6df26591b656760a4a07894d9f45092bac5235cc562ee5681c1d01d373510b"],[5,"pwsh","06d9a5113920c041d195eb356f526d7e4fdf0ff94213e9ba11256d2175686282"],[6,"pwsh","b460d15f8cc98713629d72835afc33f15da63f050c46251712ce52b651513887"],[7,"pwsh","f7063c5cd4046ec130a0c4d88be6b63181ec45c26dcb3865dab0ac13cf325b67"],[8,"pwsh","2f846e18154a9d3914b26f866e67119985e1e8f5b0525746e15ee5ff8e44db40"],[9,"cmd","c1e265fe195d366a83add99ed5fbef35b924377f6dbca39620541c690d760274"],[10,"pwsh","7bee0d216c4a7f36a24ca9faa6b1056fd858ab8cf4c0acd303241931ce698592"],[11,"cmd","501ce47881fd24bdc4d50c339a6d22ab6ad54b3c34c9eb15b49158a7cf60dd5d"],[12,"pwsh","6f0dc812694a553701d79c26d1def2f7bf410e367390680bf2c1a1a2eb04182b"],[13,"cmd","81aee680d00bb01c28b8ac65ef78c2180d4e3a7447a54336d5f383250152a7d0"],[14,"pwsh","65a233231118157ee5f446ce7155775356ad154c4b23c4b469561a108f43e5c6"],[15,"cmd","6aeb6369c36cc24488530f5027e29d80c6426fac69f000429a737fcec95a0e08"],[16,"pwsh","37a11ce6c631aac1d18fe682214cb5a6165795da5918b4265ec264e5a6e4794f"]]
 
 
         def restore_recipe(raw, destination):
@@ -189,6 +189,77 @@ jobs:
       shell: pwsh
       run: |
         & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-1\step-14.ps1"
+    - name: Select bounded parallelism and a compatible dependency cache
+      id: build_config
+      shell: pwsh
+      run: |
+        $machine = Get-CimInstance Win32_OperatingSystem
+        $cores = [Environment]::ProcessorCount
+        $jobs = 2
+        if ($cores -ge 3 -and $machine.TotalVisibleMemorySize -ge 15MB -and $machine.FreePhysicalMemory -ge 10MB) {
+          $jobs = 3
+        }
+        "AYU_BUILD_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        $compiler = Get-ChildItem "$env:VSINSTALLPATH\VC\Tools\MSVC\14.44.*\bin\Hostx64\x64\cl.exe" |
+          Sort-Object FullName -Descending | Select-Object -First 1
+        if (-not $compiler) { throw "The pinned v14.44 compiler was not found." }
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        $inputs = [Collections.Generic.List[string]]::new()
+        $inputs.Add($env:BUILD_ROOT)
+        $inputs.Add($env:ImageVersion)
+        $inputs.Add((Get-FileHash $compiler.FullName -Algorithm SHA256).Hash)
+        foreach ($file in (Get-ChildItem "$env:BUILD_ROOT\tdesktop\Telegram\build\prepare" -Recurse -File | Sort-Object FullName)) {
+          $inputs.Add($file.FullName)
+          $inputs.Add((Get-FileHash $file.FullName -Algorithm SHA256).Hash)
+        }
+        $inputs.Add((Get-FileHash "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-1.py" -Algorithm SHA256).Hash)
+        $fingerprint = [Convert]::ToHexString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($inputs -join "`n")))).ToLowerInvariant()
+        "key=ayu-win64-msvc1444-deps-v1-$fingerprint" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        Write-Host "Using $jobs build jobs on $cores logical CPUs; dependency cache includes compiler, image, path and preparation hashes."
+    - name: Restore prepared dependency cache
+      id: dependency_cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      continue-on-error: true
+      timeout-minutes: 15
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '3'
+      with:
+        path: ${{ runner.temp }}/ayu-dependencies-v1
+        key: ${{ steps.build_config.outputs.key }}
+    - name: Verify and unpack cached dependencies
+      if: steps.dependency_cache.outputs.cache-hit == 'true'
+      shell: pwsh
+      run: |
+        python "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-1.py" restore "$env:BUILD_ROOT" "$env:RUNNER_TEMP\ayu-dependencies-v1" "${{ steps.build_config.outputs.key }}"
+        if ($LASTEXITCODE -ne 0) { throw "Dependency cache verification could not start." }
+    - name: Prepare and verify reusable libraries
+      shell: cmd
+      run: |
+        call "%VSDEVCMD%" -vcvars_ver=14.44
+        if errorlevel 1 exit /b 1
+        git config --global url.https://github.com/videolan/.insteadOf https://code.videolan.org/videolan/
+        if errorlevel 1 exit /b 1
+        cd /d "%BUILD_ROOT%"
+        call tdesktop\Telegram\build\prepare\win.bat silent
+        if errorlevel 1 exit /b 1
+    - name: Bundle reusable libraries without intermediate objects
+      id: dependency_bundle
+      if: steps.dependency_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      timeout-minutes: 15
+      shell: pwsh
+      run: |
+        python "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-1.py" pack "$env:BUILD_ROOT" "$env:RUNNER_TEMP\ayu-dependencies-v1" "${{ steps.build_config.outputs.key }}"
+        if ($LASTEXITCODE -ne 0) { throw "Optional dependency cache bundle could not be created." }
+    - name: Save prepared dependencies before compiling the application
+      if: steps.dependency_bundle.outputs.ready == 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      continue-on-error: true
+      timeout-minutes: 15
+      with:
+        path: ${{ runner.temp }}/ayu-dependencies-v1
+        key: ${{ steps.build_config.outputs.key }}
     - name: Prepare libraries and build AyuGram
       shell: cmd
       run: |

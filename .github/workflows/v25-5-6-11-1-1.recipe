@@ -86,13 +86,13 @@ jobs:
           from pathlib import Path
           import subprocess
           import time
-          
-          
+
+
           MAX_ATTEMPTS = 5
           NETWORK_TIMEOUT_SECONDS = 900
           RETRY_DELAYS = (5, 10, 20, 30)
-          
-          
+
+
           def run_git(arguments, *, network=False, capture_output=False):
               command = ["git", "-c", "http.version=HTTP/1.1"]
               command.extend(arguments)
@@ -122,8 +122,8 @@ jobs:
                   delay = RETRY_DELAYS[attempt - 1]
                   print(f"Git download interrupted ({failure}); retrying in {delay}s.", flush=True)
                   time.sleep(delay)
-          
-          
+
+
           def main():
               source = Path(os.environ["BUILD_ROOT"]) / "tdesktop"
               repository = os.environ["SOURCE_REPOSITORY"]
@@ -157,8 +157,8 @@ jobs:
               if invalid:
                   raise RuntimeError("Submodules are not at their pinned commits:\n" + "\n".join(invalid))
               print(f"Source and all recursive submodules are at their pinned commits: {actual}", flush=True)
-          
-          
+
+
           if __name__ == "__main__":
               main()
           '@
@@ -2558,14 +2558,14 @@ jobs:
           cd /d "%BUILD_ROOT%\tdesktop\Telegram"
           where ninja
           if errorlevel 1 exit /b 1
-          set CMAKE_BUILD_PARALLEL_LEVEL=2
+          set CMAKE_BUILD_PARALLEL_LEVEL=%AYU_BUILD_JOBS%
           set _CL_=/MP1
           rem Omit release debug symbols so the final link does not exhaust runner memory.
           call configure.bat "-GNinja Multi-Config" -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
           if errorlevel 1 exit /b 1
           python "%RUNNER_TEMP%\ayu-compile-stability-v25-5-6-11-1-1.py" "%BUILD_ROOT%\tdesktop"
           if errorlevel 1 exit /b 1
-          cmake --build ..\out --config Release --target Telegram --parallel 2
+          python "%RUNNER_TEMP%\ayu-parallel_build-v25-5-6-11-1-1.py" "..\out"
           if errorlevel 1 exit /b 1
           if not exist "%BUILD_ROOT%\tdesktop\out\Release\AyuGram.exe" exit /b 1
           '@
@@ -2580,17 +2580,17 @@ jobs:
           import re
           import subprocess
           import sys
-          
+
           ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
           ERROR = re.compile(r'\berror(?:\s+[A-Z]\d+\s*:|\s*:)|\bfatal\s+error\b', re.I)
           FAILED = re.compile(r'^\s*FAILED:')
           SCRIPT_ECHO = re.compile(r'^\s*@?echo(?:\s|$)', re.I)
-          
-          
+
+
           def escape_annotation(value):
               return value.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          
-          
+
+
           def run_build(command, report):
               report = Path(report)
               report.parent.mkdir(parents=True, exist_ok=True)
@@ -2603,12 +2603,12 @@ jobs:
               # Runtime credentials never belong in diagnostic artifacts or annotations.
               secrets = [value for key, value in os.environ.items()
                          if re.search(r'TOKEN|SECRET|PASSWORD|API_KEY', key, re.I) and len(value) >= 8]
-          
+
               def redact(text):
                   for value in secrets:
                       text = text.replace(value, '***')
                   return ANSI.sub('', text)
-          
+
               try:
                   process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                   for raw in iter(process.stdout.readline, b''):
@@ -2655,8 +2655,8 @@ jobs:
                       if first_error:
                           stream.write('```text\n' + first[:12000].replace('```', "'''") + '\n```\n')
               return code if code >= 0 else 1
-          
-          
+
+
           def main():
               if len(sys.argv) != 3:
                   raise SystemExit('Expected the Windows batch path and diagnostic report path.')
@@ -2667,13 +2667,155 @@ jobs:
               # /s /c strips the outer pair, retaining quotes around a batch path with spaces.
               command = f'"{comspec}" /d /s /c ""{batch}""'
               raise SystemExit(run_build(command, Path(sys.argv[2])))
-          
-          
+
+
           if __name__ == '__main__':
               main()
           '@
           $ayuBuildMonitorPath = "$env:RUNNER_TEMP\ayu-build-diagnostics-v25-5-6-11-1-1.py"
           [IO.File]::WriteAllText($ayuBuildMonitorPath, $ayuBuildMonitor, [Text.UTF8Encoding]::new($false))
+
+          $ayuParallelBuild = @'
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          MEMORY_ERROR = re.compile(r"\bfatal error C(?:1060|1076|3859)\b", re.I)
+          COMPILER_ERROR = re.compile(r"\b(?:fatal )?error (?:C\d+|LNK\d+)\b|\berror:", re.I)
+
+
+          def build(build_directory, jobs, launch=subprocess.Popen):
+              process = launch(
+                  ["cmake", "--build", build_directory, "--config", "Release",
+                   "--target", "Telegram", "--parallel", str(jobs)],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+              )
+              memory_error = False
+              other_error = False
+              for raw in iter(process.stdout.readline, b""):
+                  sys.stdout.buffer.write(raw)
+                  sys.stdout.buffer.flush()
+                  line = raw.decode("utf-8", errors="replace")
+                  if MEMORY_ERROR.search(line):
+                      memory_error = True
+                  elif COMPILER_ERROR.search(line):
+                      other_error = True
+              process.stdout.close()
+              code = process.wait()
+              return code, memory_error and not other_error
+
+
+          def run(build_directory, jobs, compile_once=build):
+              code, memory_only = compile_once(build_directory, jobs)
+              if code and memory_only and jobs > 2:
+                  print("Compiler memory exhausted; retrying unfinished targets once with 2 jobs.", flush=True)
+                  os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = "2"
+                  code, _ = compile_once(build_directory, 2)
+              return code if code >= 0 else 1
+
+
+          if __name__ == "__main__":
+              jobs = max(1, min(3, int(os.environ.get("AYU_BUILD_JOBS", "2"))))
+              raise SystemExit(run(sys.argv[1], jobs))
+          '@
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\ayu-parallel_build-v25-5-6-11-1-1.py", $ayuParallelBuild, [Text.UTF8Encoding]::new($false))
+
+          $ayuDependencyCache = @'
+          import hashlib
+          import json
+          import ntpath
+          import os
+          from pathlib import Path, PurePosixPath
+          import posixpath
+          import shutil
+          import sys
+          import tarfile
+
+
+          ROOTS = ("Libraries", "ThirdParty")
+          MAX_ARCHIVE_BYTES = 6 * 1024 ** 3
+
+
+          def digest(path):
+              result = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for data in iter(lambda: stream.read(1024 * 1024), b""):
+                      result.update(data)
+              return result.hexdigest()
+
+
+          def keep(member):
+              path = PurePosixPath(member.name)
+              if ".git" in path.parts or path.suffix.lower() in (".obj", ".pch", ".ilk"):
+                  return None
+              return member
+
+
+          def validate_member(member):
+              path = PurePosixPath(member.name)
+              if (path.is_absolute() or ".." in path.parts or not path.parts
+                      or path.parts[0] not in ROOTS or "\\" in member.name
+                      or ntpath.splitdrive(member.name)[0]
+                      or not (member.isfile() or member.isdir() or member.issym() or member.islnk())):
+                  raise ValueError("Invalid dependency archive path")
+              if member.issym() or member.islnk():
+                  link = member.linkname
+                  parent = path.parent.as_posix() if member.issym() else ""
+                  target = PurePosixPath(posixpath.normpath(posixpath.join(parent, link)))
+                  if (PurePosixPath(link).is_absolute() or "\\" in link or ntpath.splitdrive(link)[0]
+                          or ".." in target.parts or not target.parts or target.parts[0] not in ROOTS):
+                      raise ValueError("Invalid dependency archive link")
+
+
+          def pack(root, cache, key):
+              cache.mkdir(parents=True, exist_ok=True)
+              archive = cache / "dependencies.tar.gz"
+              for name in ROOTS:
+                  if not (root / name).is_dir():
+                      print("Dependency cache skipped: a required directory is absent.", flush=True)
+                      return False
+              with tarfile.open(archive, "w:gz", compresslevel=1) as output:
+                  for name in ROOTS:
+                      output.add(root / name, arcname=name, filter=keep)
+              if archive.stat().st_size > MAX_ARCHIVE_BYTES:
+                  archive.unlink()
+                  print("Dependency cache skipped: compressed bundle exceeds 6 GiB.", flush=True)
+                  return False
+              manifest = {"format": 1, "key": key, "root": str(root), "sha256": digest(archive)}
+              (cache / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+              print(f"Prepared dependency cache ({archive.stat().st_size // (1024 ** 2)} MiB).", flush=True)
+              return True
+
+
+          def restore(root, cache, key):
+              archive = cache / "dependencies.tar.gz"
+              try:
+                  manifest = json.loads((cache / "manifest.json").read_text(encoding="utf-8"))
+                  if manifest != {"format": 1, "key": key, "root": str(root), "sha256": digest(archive)}:
+                      raise ValueError("Dependency cache metadata mismatch")
+                  with tarfile.open(archive, "r:gz") as source:
+                      for member in source:
+                          validate_member(member)
+                      source.extractall(root)
+                  print("Verified dependency cache restored; native preparation will recheck stage keys.", flush=True)
+                  return True
+              except (OSError, ValueError, tarfile.TarError, EOFError) as error:
+                  for name in ROOTS:
+                      shutil.rmtree(root / name, ignore_errors=True)
+                  print(f"Dependency cache discarded; preparing normally ({type(error).__name__}).", flush=True)
+                  return False
+
+
+          if __name__ == "__main__":
+              mode, root, cache, key = sys.argv[1:]
+              result = globals()[mode](Path(root), Path(cache), key)
+              if mode == "pack" and result:
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      output.write("ready=true\n")
+          '@
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-1.py", $ayuDependencyCache, [Text.UTF8Encoding]::new($false))
 
       - name: Prepare constructor type preflight
         shell: pwsh
