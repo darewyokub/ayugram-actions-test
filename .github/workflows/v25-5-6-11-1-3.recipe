@@ -2748,13 +2748,26 @@ jobs:
           set CMAKE_BUILD_PARALLEL_LEVEL=%AYU_BUILD_JOBS%
           set _CL_=/MP1
           rem Omit release debug symbols so the final link does not exhaust runner memory.
+          python "%RUNNER_TEMP%\ayu-main_cache-v25-5-6-11-1-3.py" prepare "%BUILD_ROOT%" "%AYU_MAIN_CACHE_DIR%" "%AYU_MAIN_CACHE_IDENTITY%"
+          call configure.bat "-GNinja Multi-Config" -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
+          if errorlevel 1 goto ayu_cache_build_failed
+          python "%RUNNER_TEMP%\ayu-main_cache-v25-5-6-11-1-3.py" hydrate "%BUILD_ROOT%" "%AYU_MAIN_CACHE_DIR%" "%AYU_MAIN_CACHE_IDENTITY%"
+          if errorlevel 1 goto ayu_cache_reconfigure
+          :ayu_cache_compile
+          python "%RUNNER_TEMP%\ayu-compile-stability-v25-5-6-11-1-3.py" "%BUILD_ROOT%\tdesktop"
+          if errorlevel 1 goto ayu_cache_build_failed
+          python "%RUNNER_TEMP%\ayu-parallel_build-v25-5-6-11-1-3.py" "..\out"
+          if errorlevel 1 goto ayu_cache_build_failed
+          if not exist "%BUILD_ROOT%\tdesktop\out\Release\AyuGram.exe" goto ayu_cache_build_failed
+          goto ayu_cache_build_done
+          :ayu_cache_build_failed
+          python "%RUNNER_TEMP%\ayu-main_cache-v25-5-6-11-1-3.py" invalidate "%BUILD_ROOT%" "%AYU_MAIN_CACHE_DIR%" "%AYU_MAIN_CACHE_IDENTITY%"
+          if errorlevel 1 exit /b 1
+          :ayu_cache_reconfigure
           call configure.bat "-GNinja Multi-Config" -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
           if errorlevel 1 exit /b 1
-          python "%RUNNER_TEMP%\ayu-compile-stability-v25-5-6-11-1-3.py" "%BUILD_ROOT%\tdesktop"
-          if errorlevel 1 exit /b 1
-          python "%RUNNER_TEMP%\ayu-parallel_build-v25-5-6-11-1-3.py" "..\out"
-          if errorlevel 1 exit /b 1
-          if not exist "%BUILD_ROOT%\tdesktop\out\Release\AyuGram.exe" exit /b 1
+          goto ayu_cache_compile
+          :ayu_cache_build_done
           '@
           $ayuBuildRecipePath = "$env:RUNNER_TEMP\ayu-main-build-v25-5-6-11-1-3.cmd"
           $ayuBuildRecipe = "@echo off`r`n" + $ayuBuildRecipe.Replace("`r`n", "`n").Replace("`n", "`r`n") + "`r`n"
@@ -3456,6 +3469,523 @@ jobs:
           '@
           $stabilityCheckGzipBase64 | python -c 'import base64,gzip,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(gzip.decompress(base64.b64decode(sys.stdin.buffer.read())))' $helper
           if ($LASTEXITCODE -ne 0) { throw "Stability compilation helper extraction failed." }
+
+          $ayuMainCacheHelper = @'
+          import argparse
+          import hashlib
+          import json
+          import os
+          from pathlib import Path, PurePosixPath
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          import time
+
+
+          FORMAT = 2
+          MAX_ARCHIVE_BYTES = 3 * 1024 ** 3
+          MAX_OUTPUT_BYTES = 12 * 1024 ** 3
+          MAX_METADATA_BYTES = 64 * 1024 ** 2
+          MAX_FILES = 200000
+          MAX_SECONDS = 240
+          RESERVE_BYTES = 2 * 1024 ** 3
+          ROOT_NAMES = ('tdesktop', 'Libraries', 'ThirdParty')
+          SKIP_DIRECTORIES = {'.git', '__pycache__'}
+          SKIP_SUFFIXES = {'.obj', '.o', '.pch', '.ilk', '.pdb', '.pyc', '.log', '.tmp'}
+          FINAL_OUTPUTS = {configuration + '/' + name
+                           for configuration in ('Debug', 'Release', 'RelWithDebInfo')
+                           for name in ('AyuGram.exe', 'Telegram.exe', 'AyuGram.pdb', 'AyuGram', 'Telegram')}
+          PCH_SUFFIXES = {'.pch', '.gch'}
+
+
+          class CacheUnavailable(Exception):
+              pass
+
+
+          def tick(deadline):
+              if time.monotonic() > deadline:
+                  raise CacheUnavailable('optional cache operation exceeded four minutes')
+
+
+          def digest(path, deadline):
+              value = hashlib.sha256()
+              with path.open('rb') as stream:
+                  for data in iter(lambda: stream.read(1024 * 1024), b''):
+                      tick(deadline)
+                      value.update(data)
+              return value.hexdigest()
+
+
+          def safe_relative(value, first=None):
+              if not isinstance(value, str) or not value or '\\' in value or ':' in value or '\0' in value:
+                  raise CacheUnavailable('invalid cache path')
+              path = PurePosixPath(value)
+              if path.is_absolute() or any(part in ('', '.', '..') for part in value.split('/')):
+                  raise CacheUnavailable('invalid cache path')
+              if first and path.parts[0] not in first:
+                  raise CacheUnavailable('cache path has an unexpected root')
+              return path
+
+
+          def identity(root, key, deadline):
+              if not key or not (root / 'tdesktop/CMakeLists.txt').is_file():
+                  raise CacheUnavailable('cache identity or source checkout is absent')
+              tools = {}
+              for name in (('cl.exe', 'cmake.exe', 'ninja.exe') if os.name == 'nt' else ('g++', 'cmake', 'ninja')):
+                  executable = shutil.which(name)
+                  if not executable:
+                      raise CacheUnavailable('a compiler or build tool is absent')
+                  path = Path(executable).resolve()
+                  tools[name] = [os.path.normcase(str(path)), digest(path, deadline)]
+              variables = ('SOURCE_SHA', 'ImageOS', 'ImageVersion', 'VCToolsVersion', 'VCToolsInstallDir',
+                           'WindowsSdkDir', 'WindowsSDKVersion', 'VSCMD_ARG_HOST_ARCH', 'VSCMD_ARG_TGT_ARCH',
+                           'CL', '_CL_', 'INCLUDE', 'LIB', 'LIBPATH', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS')
+              return {'format': FORMAT, 'key': key, 'root': os.path.normcase(str(root.resolve())),
+                      'configuration': os.environ.get('AYU_MAIN_CACHE_CONFIGURATION', 'Release'),
+                      'tools': tools, 'environment': {name: hashlib.sha256(os.environ.get(name, '').encode('utf-8')).hexdigest()
+                                                    for name in variables}}
+
+
+          def ninja(out, arguments):
+              configuration = os.environ.get('AYU_MAIN_CACHE_CONFIGURATION', 'Release')
+              if configuration not in ('Debug', 'Release', 'RelWithDebInfo'):
+                  raise CacheUnavailable('unsupported Ninja configuration')
+              command = [shutil.which('ninja'), '-C', str(out), '-f', 'build-' + configuration + '.ninja', *arguments]
+              process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
+              try:
+                  stdout, stderr = process.communicate(timeout=180)
+              except subprocess.TimeoutExpired:
+                  if os.name == 'nt' and process.poll() is None:
+                      subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                     capture_output=True, timeout=15)
+                  elif process.poll() is None:
+                      process.kill()
+                  process.communicate(timeout=15)
+                  raise CacheUnavailable('optional PCH preparation timed out')
+              if process.returncode:
+                  print(stdout + stderr, flush=True)
+                  raise CacheUnavailable('optional PCH preparation failed; using a clean application build')
+              return stdout
+
+
+          def dependency_path(root, out, value):
+              path = Path(value)
+              path = (path if path.is_absolute() else out / path).resolve()
+              allowed = [root.resolve()]
+              if os.name == 'nt':
+                  allowed.extend(Path(os.environ[name]).resolve() for name in
+                                 ('VCToolsInstallDir', 'WindowsSdkDir', 'UniversalCRTSdkDir') if os.environ.get(name))
+              else:
+                  allowed.extend([Path('/usr/include'), Path('/usr/lib/gcc')])
+              if path.is_symlink() or not any(path.is_relative_to(folder) for folder in allowed):
+                  raise CacheUnavailable('PCH dependency is outside the build inputs and SDK')
+              return path
+
+
+          def pch_records(root, out, paths, deadline):
+              records = {}
+              commands = compile_commands(out)
+              for path in paths:
+                  name = path.relative_to(out).as_posix()
+                  creator = path.with_suffix('.obj') if path.suffix == '.pch' else path
+                  listing = ninja(out, ['-t', 'deps', creator.relative_to(out).as_posix()])
+                  if '(VALID)' not in listing:
+                      raise CacheUnavailable('PCH dependency metadata is unavailable')
+                  dependencies = {}
+                  volatile = False
+                  for line in listing.splitlines():
+                      if not line.startswith('    '):
+                          continue
+                      dependency = dependency_path(root, out, line.strip())
+                      dependencies[str(dependency)] = digest(dependency, deadline)
+                      if dependency.stat().st_size <= 16 * 1024 ** 2:
+                          volatile |= bool(re.search(rb'\b__(?:DATE|TIME|TIMESTAMP)__\b', dependency.read_bytes()))
+                  if not dependencies:
+                      raise CacheUnavailable('PCH header fingerprints are absent')
+                  command = commands.get(creator.relative_to(out).as_posix()) or commands.get(name)
+                  if not command:
+                      raise CacheUnavailable('expanded PCH compiler command is unavailable')
+                  records[name] = {'mtime_ns': path.stat().st_mtime_ns,
+                                   'command_sha256': hashlib.sha256(command.encode('utf-8')).hexdigest(),
+                                   'dependencies': dependencies, 'volatile_macros': volatile}
+              return records
+
+
+          def compile_commands(out):
+              return {entry['output'].replace('\\', '/'): entry['command']
+                      for entry in json.loads(ninja(out, ['-t', 'compdb', '-x']))}
+
+
+          def files_below(folder, deadline, inputs=False):
+              for directory, names, files in os.walk(folder, followlinks=False):
+                  tick(deadline)
+                  parent = Path(directory)
+                  kept = []
+                  for name in sorted(names):
+                      if name in SKIP_DIRECTORIES or name.startswith('.ayu-cache-'):
+                          continue
+                      child = parent / name
+                      if inputs and parent == folder and folder.name == 'tdesktop' and name == 'out':
+                          continue
+                      if child.is_symlink():
+                          raise CacheUnavailable('input or output directory contains a symbolic link')
+                      kept.append(name)
+                  names[:] = kept
+                  for name in sorted(files):
+                      path = parent / name
+                      if name == '.git' or name == '.ninja_lock':
+                          continue
+                      if inputs and (path.suffix.lower() in SKIP_SUFFIXES or name.startswith('.ninja')):
+                          continue
+                      if path.is_symlink() or not path.is_file():
+                          raise CacheUnavailable('input or output is not a regular file')
+                      yield path
+
+
+          def snapshot_inputs(root, deadline):
+              result = {}
+              for name in ROOT_NAMES:
+                  folder = root / name
+                  if not folder.is_dir():
+                      raise CacheUnavailable('a required input directory is absent')
+                  for path in files_below(folder, deadline, inputs=True):
+                      relative = path.relative_to(root).as_posix()
+                      safe_relative(relative, ROOT_NAMES)
+                      before = path.stat()
+                      value = digest(path, deadline)
+                      after = path.stat()
+                      if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                          raise CacheUnavailable('an input changed while taking its fingerprint')
+                      result[relative] = [value, after.st_size, after.st_mtime_ns]
+                      if len(result) > MAX_FILES:
+                          raise CacheUnavailable('too many cache inputs')
+              return result
+
+
+          def report(cache, data):
+              print('Main build cache: ' + json.dumps(data, ensure_ascii=True, separators=(',', ':')), flush=True)
+              cache.mkdir(parents=True, exist_ok=True)
+              (cache / 'result.json').write_text(json.dumps(data), encoding='utf-8')
+              return data
+
+
+          def load_manifest(cache):
+              path = cache / 'manifest.json'
+              if path.stat().st_size > MAX_METADATA_BYTES:
+                  raise CacheUnavailable('cache manifest is too large')
+              data = json.loads(path.read_text(encoding='utf-8'))
+              if not isinstance(data, dict) or data.get('format') != FORMAT:
+                  raise CacheUnavailable('cache format mismatch')
+              inputs, outputs = data.get('inputs'), data.get('outputs')
+              if not isinstance(inputs, dict) or not isinstance(outputs, dict) or not outputs:
+                  raise CacheUnavailable('cache manifest is incomplete')
+              if max(len(inputs), len(outputs)) > MAX_FILES:
+                  raise CacheUnavailable('cache manifest has too many files')
+              for name, record in inputs.items():
+                  safe_relative(name, ROOT_NAMES)
+                  if (not isinstance(record, list) or len(record) != 3
+                          or not isinstance(record[0], str) or len(record[0]) != 64
+                          or any(not isinstance(v, int) or v < 0 for v in record[1:])):
+                      raise CacheUnavailable('invalid input metadata')
+              total = 0
+              for name, record in outputs.items():
+                  safe_relative(name)
+                  if (not isinstance(record, list) or len(record) != 2
+                          or any(not isinstance(v, int) or v < 0 for v in record)):
+                      raise CacheUnavailable('invalid output metadata')
+                  total += record[0]
+              if total > MAX_OUTPUT_BYTES or total != data.get('output_bytes'):
+                  raise CacheUnavailable('cached build outputs exceed their size bound')
+              if not isinstance(data.get('archive_sha256'), str) or len(data['archive_sha256']) != 64:
+                  raise CacheUnavailable('archive checksum is absent')
+              if not isinstance(data.get('pchs'), dict) or len(data['pchs']) > 1000:
+                  raise CacheUnavailable('PCH metadata is absent or invalid')
+              for name in data['pchs']:
+                  safe_relative(name)
+                  if Path(name).suffix not in PCH_SUFFIXES or name in outputs:
+                      raise CacheUnavailable('machine-specific PCH data must not be cached')
+              return data
+
+
+          def validate_archive(source, outputs):
+              seen = set()
+              total = 0
+              for member in source:
+                  path = safe_relative(member.name, ('out',))
+                  if not member.isfile() or len(path.parts) < 2:
+                      raise CacheUnavailable('cache archive contains a non-file member')
+                  name = path.relative_to('out').as_posix()
+                  lowered = name.casefold()
+                  if lowered in seen or name not in outputs or member.size != outputs[name][0]:
+                      raise CacheUnavailable('archive member does not match the output manifest')
+                  seen.add(lowered)
+                  total += member.size
+                  if total > MAX_OUTPUT_BYTES or len(seen) > MAX_FILES:
+                      raise CacheUnavailable('cache archive exceeds its size bound')
+              if len(seen) != len(outputs):
+                  raise CacheUnavailable('cache archive is missing output files')
+
+
+          def prepare(root, cache, key):
+              deadline = time.monotonic() + MAX_SECONDS
+              out = root / 'tdesktop/out'
+              if out.exists():
+                  return report(cache, {'restored': False, 'reason': 'existing build directory preserved'})
+              if not (cache / 'manifest.json').is_file():
+                  return report(cache, {'restored': False, 'reason': 'no previous application build cache'})
+              data = load_manifest(cache)
+              if data.get('identity') != identity(root, key, deadline):
+                  raise CacheUnavailable('compiler, SDK, image, path or build configuration changed')
+              archive = cache / 'main-build.tar.gz'
+              if archive.stat().st_size > MAX_ARCHIVE_BYTES or digest(archive, deadline) != data['archive_sha256']:
+                  raise CacheUnavailable('application build archive checksum mismatch')
+              current = snapshot_inputs(root, deadline)
+              previous = data['inputs']
+              if current.keys() != previous.keys():
+                  raise CacheUnavailable('input files were added or removed; a clean build is required')
+              dirty = {name for name in current if current[name][:2] != previous[name][:2]}
+              if shutil.disk_usage(out.parent).free < data['output_bytes'] + RESERVE_BYTES:
+                  raise CacheUnavailable('insufficient free disk space for optional build restoration')
+              with tarfile.open(archive, 'r:gz') as source:
+                  validate_archive(source, data['outputs'])
+              tick(deadline)
+              with tempfile.TemporaryDirectory(prefix='.ayu-cache-', dir=out.parent) as temporary:
+                  staging = Path(temporary)
+                  with tarfile.open(archive, 'r:gz') as source:
+                      for member in source:
+                          tick(deadline)
+                          path = staging / member.name
+                          path.parent.mkdir(parents=True, exist_ok=True)
+                          with source.extractfile(member) as content, path.open('wb') as output:
+                              while True:
+                                  block = content.read(1024 * 1024)
+                                  if not block:
+                                      break
+                                  tick(deadline)
+                                  output.write(block)
+                          stamp = data['outputs'][PurePosixPath(member.name).relative_to('out').as_posix()][1]
+                          os.chmod(path, member.mode & 0o777)
+                          os.utime(path, ns=(stamp, stamp))
+                  tick(deadline)
+                  for name, record in current.items():
+                      stat = (root / name).stat()
+                      if [stat.st_size, stat.st_mtime_ns] != record[1:]:
+                          raise CacheUnavailable('an input changed during cache restoration')
+                  for name, record in current.items():
+                      path = root / name
+                      stamp = previous[name][2] if name not in dirty else time.time_ns()
+                      os.utime(path, ns=(stamp, stamp))
+                  (staging / 'out').rename(out)
+              for name in FINAL_OUTPUTS:
+                  (out / name).unlink(missing_ok=True)
+              objects = sum(Path(name).suffix.lower() in ('.obj', '.o') for name in data['outputs'])
+              return report(cache, {'restored': True, 'restored_objects': objects,
+                                    'changed_inputs': len(dirty), 'unchanged_inputs': len(current) - len(dirty)})
+
+
+          def hydrate(root, cache, key):
+              state_path = cache / 'result.json'
+              if not state_path.is_file() or not json.loads(state_path.read_text(encoding='utf-8')).get('restored'):
+                  return {'restored': False, 'reason': 'normal clean compilation'}
+              state = json.loads(state_path.read_text(encoding='utf-8'))
+              deadline = time.monotonic() + MAX_SECONDS
+              data = load_manifest(cache)
+              out = root / 'tdesktop/out'
+              names = list(data['pchs'])
+              try:
+                  dependencies_path = out / '.ninja_deps'
+                  if dependencies_path.stat().st_size > 256 * 1024 ** 2:
+                      raise CacheUnavailable('PCH dependency metadata is too large for optional preparation')
+                  dependencies = dependencies_path.read_bytes()
+                  creators = {}
+                  for name in names:
+                      if Path(name).suffix == '.pch':
+                          creator = out / Path(name).with_suffix('.obj')
+                          if creator.is_file() and creator.stat().st_size <= 64 * 1024 ** 2:
+                              creators[name] = creator.read_bytes()
+                          creator.unlink(missing_ok=True)
+                  if names:
+                      jobs = str(max(1, min(3, int(os.environ.get('AYU_BUILD_JOBS', '2')))))
+                      ninja(out, ['-j', jobs, *names])
+                  commands = compile_commands(out)
+                  reusable = 0
+                  for name, old in data['pchs'].items():
+                      if old['volatile_macros']:
+                          continue
+                      creator = Path(name).with_suffix('.obj').as_posix() if Path(name).suffix == '.pch' else name
+                      command = commands.get(creator) or commands.get(name)
+                      if not command or hashlib.sha256(command.encode('utf-8')).hexdigest() != old['command_sha256']:
+                          continue
+                      matches = True
+                      for value, expected in old['dependencies'].items():
+                          path = dependency_path(root, out, value)
+                          if not path.is_file() or digest(path, deadline) != expected:
+                              matches = False
+                              break
+                      if matches:
+                          if Path(name).suffix == '.pch':
+                              if name not in creators:
+                                  continue
+                              creator_name = Path(name).with_suffix('.obj').as_posix()
+                              creator = out / creator_name
+                              creator.write_bytes(creators[name])
+                              stamp = data['outputs'][creator_name][1]
+                              os.utime(creator, ns=(stamp, stamp))
+                          os.utime(out / name, ns=(old['mtime_ns'], old['mtime_ns']))
+                          reusable += 1
+                  if names:
+                      dependencies_path.write_bytes(dependencies)
+                      ninja(out, ['-t', 'restat'])
+                  state.update({'pch_rebuilt_on_this_machine': len(names), 'pch_input_fingerprints_matched': reusable})
+                  return report(cache, state)
+              except Exception:
+                  clear_outputs(root)
+                  raise
+
+
+          def clear_outputs(root):
+              out = root / 'tdesktop/out'
+              if out.is_symlink() or not out.resolve().is_relative_to(root.resolve()):
+                  raise CacheUnavailable('refusing to clear an unexpected build directory')
+              shutil.rmtree(out, ignore_errors=True)
+
+
+          def invalidate(root, cache, key):
+              path = cache / 'result.json'
+              state = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+              if not state.get('restored') or state.get('cold_retry'):
+                  return {'retry_allowed': False}
+              clear_outputs(root)
+              return report(cache, {'restored': False, 'cold_retry': True, 'retry_allowed': True})
+
+
+          def summarize(root, cache, key):
+              path = cache / 'result.json'
+              state = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+              reused = rebuilt = 0
+              out = root / 'tdesktop/out'
+              data = load_manifest(cache) if state.get('restored') else {'outputs': {}}
+              for path in files_below(out, time.monotonic() + MAX_SECONDS):
+                  if path.suffix.lower() not in ('.obj', '.o'):
+                      continue
+                  name = path.relative_to(out).as_posix()
+                  old = data['outputs'].get(name)
+                  unchanged = bool(old and old == [path.stat().st_size, path.stat().st_mtime_ns])
+                  reused += unchanged
+                  rebuilt += not unchanged
+              result = {'restored': bool(state.get('restored')), 'reused_objects': reused,
+                        'new_or_recompiled_objects': rebuilt, 'cold_retry': bool(state.get('cold_retry'))}
+              if os.environ.get('GITHUB_STEP_SUMMARY'):
+                  with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+                      output.write('\nApplication compilation cache: ' + str(reused) + ' objects reused; '
+                                   + str(rebuilt) + ' new or recompiled. PCH files are rebuilt on each runner.\n')
+              return report(cache, result)
+
+
+          class BoundedWriter:
+              def __init__(self, stream, deadline):
+                  self.stream = stream
+                  self.deadline = deadline
+
+              def write(self, data):
+                  tick(self.deadline)
+                  if self.stream.tell() + len(data) > MAX_ARCHIVE_BYTES:
+                      raise CacheUnavailable('compressed application build cache exceeds 3 GiB')
+                  return self.stream.write(data)
+
+              def __getattr__(self, name):
+                  return getattr(self.stream, name)
+
+
+          def pack(root, cache, key):
+              deadline = time.monotonic() + MAX_SECONDS
+              cache.mkdir(parents=True, exist_ok=True)
+              out = root / 'tdesktop/out'
+              if not (out / 'CMakeCache.txt').is_file() or not (out / '.ninja_log').is_file():
+                  raise CacheUnavailable('a completed Ninja application build is absent')
+              context = identity(root, key, deadline)
+              inputs = snapshot_inputs(root, deadline)
+              outputs = {}
+              total = 0
+              pchs = []
+              for path in files_below(out, deadline):
+                  name = path.relative_to(out).as_posix()
+                  safe_relative(name)
+                  if path.suffix in PCH_SUFFIXES:
+                      pchs.append(path)
+                      continue
+                  if name in FINAL_OUTPUTS:
+                      continue
+                  stat = path.stat()
+                  outputs[name] = [stat.st_size, stat.st_mtime_ns]
+                  total += stat.st_size
+                  if total > MAX_OUTPUT_BYTES or len(outputs) > MAX_FILES:
+                      raise CacheUnavailable('application build directory is too large for an optional cache')
+              if shutil.disk_usage(cache).free < min(total, MAX_ARCHIVE_BYTES) + RESERVE_BYTES:
+                  raise CacheUnavailable('insufficient disk space for optional cache packing')
+              archive = cache / 'main-build.tar.gz'
+              partial = cache / 'main-build.partial'
+              try:
+                  with partial.open('wb') as stream:
+                      with tarfile.open(fileobj=BoundedWriter(stream, deadline), mode='w:gz', compresslevel=1) as output:
+                          for name, record in outputs.items():
+                              tick(deadline)
+                              path = out / name
+                              info = output.gettarinfo(str(path), arcname='out/' + name)
+                              info.uid = info.gid = 0
+                              info.uname = info.gname = ''
+                              with path.open('rb') as content:
+                                  output.addfile(info, content)
+                              stat = path.stat()
+                              if [stat.st_size, stat.st_mtime_ns] != record:
+                                  raise CacheUnavailable('a build output changed while packing')
+                  data = {'format': FORMAT, 'identity': context, 'inputs': inputs, 'outputs': outputs,
+                          'pchs': pch_records(root, out, pchs, deadline),
+                          'output_bytes': total, 'archive_sha256': digest(partial, deadline)}
+                  text = json.dumps(data, ensure_ascii=True, separators=(',', ':'))
+                  if len(text.encode('utf-8')) > MAX_METADATA_BYTES:
+                      raise CacheUnavailable('application cache metadata exceeds its size bound')
+                  partial.replace(archive)
+                  (cache / 'manifest.json').write_text(text, encoding='utf-8')
+              finally:
+                  partial.unlink(missing_ok=True)
+              return report(cache, {'ready': True, 'archive_mib': archive.stat().st_size // (1024 ** 2),
+                                    'cached_objects': sum(Path(name).suffix.lower() in ('.obj', '.o') for name in outputs)})
+
+
+          def optional(mode, root, cache, key):
+              try:
+                  result = {'prepare': prepare, 'hydrate': hydrate, 'pack': pack,
+                            'invalidate': invalidate, 'summary': summarize}[mode](root, cache, key)
+              except Exception as error:
+                  result = {'ready': False, 'restored': False, 'reason': str(error), 'reconfigure': mode == 'hydrate'}
+                  try:
+                      report(cache, result)
+                  except OSError:
+                      print('Optional main build cache unavailable; using the normal build.', flush=True)
+              if mode == 'pack' and result.get('ready') and os.environ.get('GITHUB_OUTPUT'):
+                  with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                      output.write('ready=true\n')
+              return result
+
+
+          if __name__ == '__main__':
+              parser = argparse.ArgumentParser()
+              parser.add_argument('mode', choices=('prepare', 'hydrate', 'pack', 'invalidate', 'summary'))
+              parser.add_argument('root', type=Path)
+              parser.add_argument('cache', type=Path)
+              parser.add_argument('key')
+              arguments = parser.parse_args()
+              result = optional(arguments.mode, arguments.root.resolve(), arguments.cache.resolve(), arguments.key)
+              if result.get('reconfigure'):
+                  sys.exit(1)
+              if arguments.mode == 'invalidate' and not result.get('retry_allowed'):
+                  sys.exit(1)
+          '@
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\ayu-main_cache-v25-5-6-11-1-3.py", $ayuMainCacheHelper, [Text.UTF8Encoding]::new($false))
 
       - name: Prepare libraries and build AyuGram
         shell: cmd
