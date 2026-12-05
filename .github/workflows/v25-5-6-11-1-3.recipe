@@ -2095,7 +2095,7 @@ jobs:
               missing = []
               for filename in ('join_assistant.cpp', 'join_assistant.h'):
                   file = source / 'ayu/features/groups' / filename
-                  for header in re.findall(r'^#include "([^"]+)"', file.read_text(), re.M):
+                  for header in re.findall(r'^#include "([^"]+)"', file.read_text(encoding="utf-8"), re.M):
                       checked += 1
                       if any((root / header).is_file() for root in roots):
                           continue
