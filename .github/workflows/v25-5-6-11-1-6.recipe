@@ -3205,6 +3205,159 @@ jobs:
           '@
           [IO.File]::WriteAllText("$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-6.py", $ayuDependencyCache, [Text.UTF8Encoding]::new($false))
 
+          $ayuMsysDownloadHelper = @'
+          """Bounded network recovery for the pinned Windows MSYS2 preparation stage."""
+          import argparse
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+
+          VERSION = "v25-5-6-11-1-6"
+          MAX_ATTEMPTS = 3
+          PACKAGES = ("make", "diffutils", "mingw-w64-x86_64-gperf",
+                      "mingw-w64-x86_64-nasm", "mingw-w64-x86_64-perl", "mingw-w64-x86_64-pkgconf")
+          OLD_COMMANDS = '''    bash -c "pacman-key --init; pacman-key --populate; pacman -Syu --noconfirm"
+              pacman -Syu --noconfirm ^
+                  make ^
+                  diffutils ^
+                  mingw-w64-x86_64-gperf ^
+                  mingw-w64-x86_64-nasm ^
+                  mingw-w64-x86_64-perl ^
+                  mingw-w64-x86_64-pkgconf'''
+
+
+          def patch_prepare(path):
+              source = path.read_text(encoding="utf-8")
+              start = source.index("stage('msys64', \"\"\"")
+              end = source.index('""", \'ThirdParty\')', start)
+              stage = source[start:end]
+              identity = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+              marker = "version: ayu-msys-network-" + identity
+              if marker in stage:
+                  return
+              if source.count(OLD_COMMANDS) != 1 or OLD_COMMANDS not in stage:
+                  raise RuntimeError("The pinned MSYS2 preparation commands changed; refusing a broad replacement.")
+              # prepare.py expands $VARNAME into Windows %VARNAME% when generating command.bat.
+              command = '    python "$RUNNER_TEMP/ayu-msys-download-' + VERSION + '.py" "$THIRDPARTY_DIR/msys64"'
+              replacement = marker + "\n" + command
+              patched = source[:start] + stage.replace(OLD_COMMANDS, replacement, 1) + source[end:]
+              compile(patched, str(path), "exec")
+              path.write_text(patched, encoding="utf-8", newline="\n")
+
+
+          def configure_mirrors(root):
+              paths = sorted((root / "etc/pacman.d").glob("mirrorlist.*"))
+              if not paths:
+                  raise RuntimeError("The extracted MSYS2 installation has no mirror lists.")
+              changed = 0
+              for path in paths:
+                  source = path.read_text(encoding="utf-8")
+                  servers = re.findall(r"(?m)^\s*Server\s*=\s*(https://(?:mirror|repo)\.msys2\.org/\S+)\s*$", source)
+                  if not servers:
+                      continue
+                  primary = re.sub(r"https://(?:mirror|repo)\.msys2\.org/", "https://repo.msys2.org/", servers[0])
+                  fallback = primary.replace("https://repo.msys2.org/", "https://mirror.msys2.org/", 1)
+                  rest = re.sub(r"(?m)^\s*Server\s*=\s*https://(?:mirror|repo)\.msys2\.org/\S+[^\S\n]*\n?", "", source)
+                  path.write_text("Server = " + primary + "\nServer = " + fallback + "\n" + rest,
+                                  encoding="utf-8", newline="\n")
+                  changed += 1
+              if not changed:
+                  raise RuntimeError("No official MSYS2 mirror entries were found.")
+              print(f"MSYS2: prioritized the official repo.msys2.org origin in {changed} mirror lists; existing fallbacks retained.", flush=True)
+
+
+          def run_command(command):
+              # Keep only a small diagnostic tail in memory while CI receives normal output.
+              tail = ""
+              with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace") as process:
+                  for line in process.stdout:
+                      print(line, end="", flush=True)
+                      tail = (tail + line)[-32768:]
+                  return process.wait(), tail
+
+
+          def network_failure(output):
+              text = output.lower()
+              if any(token in text for token in ("invalid or corrupted package", "invalid signature", "unknown trust", "signature is", "permission denied")):
+                  return False
+              return ("failed retrieving file" in text and any(token in text for token in (
+                  "operation too slow", "timed out", "timeout", "could not resolve", "couldn't resolve",
+                  "failed to connect", "connection reset", "connection timed", "returned error: 5")))
+
+
+          def report_failure(label, code, tail):
+              temporary = os.environ.get("RUNNER_TEMP")
+              if temporary:
+                  path = Path(temporary) / ("ayu-build-errors-" + VERSION + ".txt")
+                  with path.open("a", encoding="utf-8") as output:
+                      output.write(f"\nMSYS2 dependency preparation: {label}, exit {code}.\n" + tail + "\n")
+
+
+          def run_packages(command, label, runner=run_command):
+              for attempt in range(1, MAX_ATTEMPTS + 1):
+                  print(f"MSYS2 {label}: attempt {attempt}/{MAX_ATTEMPTS}", flush=True)
+                  code, tail = runner(command)
+                  if code == 0:
+                      return 0
+                  if attempt == MAX_ATTEMPTS or not network_failure(tail):
+                      report_failure(label, code, tail)
+                      return code or 1
+                  print("MSYS2 mirror transfer failed; retrying only this package transaction.", flush=True)
+              raise AssertionError("Unreachable retry state")
+
+
+          def prepare(root, runner=run_command):
+              root = root.resolve()
+              bash = root / "usr/bin/bash.exe"
+              pacman = root / "usr/bin/pacman.exe"
+              if not bash.is_file() or not pacman.is_file():
+                  raise RuntimeError("The pinned MSYS2 installation is incomplete.")
+              configure_mirrors(root)
+              code, tail = runner([str(bash), "-c", "pacman-key --init && pacman-key --populate"])
+              if code:
+                  report_failure("key initialization", code, tail)
+                  return code
+              # Keep the upstream two-transaction update: MSYS2 can replace its runtime in
+              # the first transaction. Launch pacman directly from non-MSYS Python, then
+              # start a fresh process for installing the build tools.
+              command = [str(pacman), "-Syu", "--noconfirm"]
+              code = run_packages(command, "system update", runner)
+              if code:
+                  return code
+              return run_packages(command + list(PACKAGES), "build tools", runner)
+
+
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument("--patch-prepare", type=Path)
+              parser.add_argument("root", type=Path, nargs="?")
+              arguments = parser.parse_args()
+              if arguments.patch_prepare:
+                  patch_prepare(arguments.patch_prepare)
+                  return 0
+              if not arguments.root:
+                  parser.error("MSYS2 root is required")
+              return prepare(arguments.root)
+
+
+          if __name__ == "__main__":
+              try:
+                  raise SystemExit(main())
+              except Exception as error:
+                  report_failure("bootstrap", 1, str(error))
+                  raise
+          '@
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\ayu-msys-download-v25-5-6-11-1-6.py", $ayuMsysDownloadHelper, [Text.UTF8Encoding]::new($false))
+          python "$env:RUNNER_TEMP\ayu-msys-download-v25-5-6-11-1-6.py" --patch-prepare "$env:BUILD_ROOT\tdesktop\Telegram\build\prepare\prepare.py"
+          if ($LASTEXITCODE -ne 0) { throw "Pinned MSYS2 network preparation patch failed." }
+          git -C "$env:BUILD_ROOT\tdesktop" diff --check
+          if ($LASTEXITCODE -ne 0) { throw "MSYS2 preparation patch whitespace check failed." }
+
           $ayuJoinModesCheck = @'
           import argparse
           import base64
