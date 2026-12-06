@@ -1,0 +1,342 @@
+name: Build AyuGram single-click group joining assistant v25-5-6-11-1-6
+permissions:
+  contents: read
+concurrency:
+  group: ayugram-v7.0.9-self-destruct-v25-5-6-11-1-5
+  cancel-in-progress: false
+env:
+  SOURCE_REPOSITORY: https://github.com/AyuGram/AyuGramDesktop.git
+  SOURCE_TAG: v7.0.9
+  SOURCE_SHA: 032ad328549cff9f612d106d8660fbc03eb43130
+  OFFICIAL_ZIP_URL: https://github.com/AyuGram/AyuGramDesktop/releases/download/v7.0.9/AyuGram.zip
+  OFFICIAL_ZIP_SHA256: 5360e93f71a5acb4938ade03872dc7ce556c41853d63c0144f26ddbda74768c3
+  PATCH_SHA256: e04db5a2150bcf12427b48053e8cb195e749c4b4238717a5fbf0889138d39384
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    steps:
+    - name: Checkout build recipe
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - name: Select a drive with enough free space
+      shell: pwsh
+      run: |
+        $minimum = 45GB
+        $selected = $null
+        foreach ($name in @("D", "C")) {
+          $drive = Get-PSDrive -Name $name -ErrorAction SilentlyContinue
+          if ($drive -and $drive.Free -ge $minimum) {
+            $selected = $drive
+            break
+          }
+        }
+        if (-not $selected) {
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          throw "The runner has less than 45 GB free. Retry the workflow later."
+        }
+        $root = "$($selected.Name):\AyuBuild"
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        "BUILD_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        Write-Host "Using $root with $([math]::Round($selected.Free / 1GB, 1)) GB free."
+    - name: Set up Python 3.10
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      with:
+        python-version: '3.10'
+    - name: Restore verified build scripts from this checkout
+      shell: python
+      run: |
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import re
+
+        SOURCE_SHA256 = "3c87807f1c934ca2c9ef33395ed7815ed20c2e76020a122cc01c9574c00885ce"
+        EXPECTED = [[1,"pwsh","595455391d01ac2481041c7d778d5677fc066610e1597bf20a9f8737cf615854"],[2,"pwsh","df636487cf18113ca9b4f7d66774d2a95f1c0a5b01ea83c1e5a1dc1cd60a46f7"],[4,"pwsh","79aa9657b89fbb36a310590bf00b9881ad025467f9ecfc7c3e8a3647a6a78415"],[5,"pwsh","59133975e96bf58d0329125d3947966a5073fbbe5a98ec037ad2d71b10b5c893"],[6,"pwsh","3141553d3728b3ffe6c3e93793fe816a309a78be6509edb0d12215e7cc53d26d"],[7,"pwsh","f7063c5cd4046ec130a0c4d88be6b63181ec45c26dcb3865dab0ac13cf325b67"],[8,"pwsh","2f846e18154a9d3914b26f866e67119985e1e8f5b0525746e15ee5ff8e44db40"],[9,"cmd","a884ed5b07783ad676d77475e0aa52580209af5ee37008b399e6a169da602b09"],[10,"pwsh","4fc3c4cf6e4fa9f0b1df7121513e1e8702a408bc824cc8c35301d294b2514c28"],[11,"cmd","232ae87b443b1d741a2c09a8505f8df8799229cb93fe8ec3a53a3c573be40ac5"],[12,"pwsh","08273643d024abcf37107d56ed46342d4b999863a3bfee31e8614cf15ee63593"],[13,"cmd","d4fad3824aa801515784944cf2a6bc36c140b09686f99bcccf462b99f36f2260"],[14,"pwsh","bdedf04677837bb2cd0fc05e435a123a8e230d4fbee3e5a4daaaeb7936d448ff"],[15,"cmd","673b638bb64c68a061abd7b9f258f39280cfd68fdfcc2309ba96ca9ecacb2242"],[16,"pwsh","0283fbda4f13b465fbd43d1ead3105af49b59c552e7e180370feb4753ba94780"]]
+
+
+        def restore_recipe(raw, destination):
+            raw = raw.replace(b"\r\n", b"\n")
+            if hashlib.sha256(raw).hexdigest() != SOURCE_SHA256:
+                raise RuntimeError("The pinned original recipe checksum does not match.")
+            lines = raw.decode("utf-8").splitlines(keepends=True)
+            scripts = []
+            index = -1
+            shell = None
+            position = 0
+            while position < len(lines):
+                line = lines[position]
+                if line.startswith("      - name: "):
+                    index += 1
+                    shell = None
+                match = re.fullmatch(r"        shell: (pwsh|cmd)\n", line)
+                if match:
+                    shell = match[1]
+                if line != "        run: |\n":
+                    position += 1
+                    continue
+                position += 1
+                body = []
+                while position < len(lines):
+                    item = lines[position]
+                    if item.startswith("          "):
+                        body.append(item[10:])
+                    elif not item.strip():
+                        body.append("\n")
+                    else:
+                        break
+                    position += 1
+                content = "".join(body).rstrip("\n") + "\n"
+                digest = hashlib.sha256(content.encode()).hexdigest()
+                scripts.append((index, shell, digest, content))
+            if [list(entry[:3]) for entry in scripts] != EXPECTED:
+                raise RuntimeError("The pinned build script list or script checksums changed.")
+            destination.mkdir(parents=True, exist_ok=True)
+            manifest = []
+            for index, shell, digest, content in scripts:
+                extension = "ps1" if shell == "pwsh" else "cmd"
+                filename = f"step-{index:02d}.{extension}"
+                disk_content = content.replace("\n", "\r\n") if shell == "cmd" else content
+                (destination / filename).write_bytes(disk_content.encode("utf-8"))
+                manifest.append({"filename": filename, "shell": shell, "sha256": digest})
+            (destination / "manifest.json").write_text(
+                json.dumps({"scripts": manifest}), encoding="utf-8"
+            )
+            return manifest
+
+
+        def main():
+            temporary = Path(os.environ["RUNNER_TEMP"])
+            workspace = Path(os.environ["GITHUB_WORKSPACE"])
+            destination = temporary / "ayu-recipe-v25-5-6-11-1-6"
+            try:
+                recipe = workspace / ".github/workflows/v25-5-6-11-1-6.recipe"
+                print("Loading the verified build recipe from this checkout.", flush=True)
+                raw = recipe.read_bytes()
+                manifest = restore_recipe(raw, destination)
+                print(f"Restored and verified {len(manifest)} original build scripts.", flush=True)
+            except Exception as error:
+                (temporary / "ayu-build-errors-v25-5-6-11-1-6.txt").write_text(
+                    f"Recipe bootstrap failed: {error}\n", encoding="utf-8"
+                )
+                raise
+
+
+        if __name__ == "__main__":
+            main()
+    - name: Validate every restored PowerShell script
+      shell: pwsh
+      run: |
+        $directory = Join-Path $env:RUNNER_TEMP "ayu-recipe-v25-5-6-11-1-6"
+        $manifest = Get-Content (Join-Path $directory "manifest.json") -Raw | ConvertFrom-Json
+        $count = 0
+        foreach ($entry in $manifest.scripts) {
+          if ($entry.shell -ne "pwsh") { continue }
+          $tokens = $null
+          $errors = $null
+          $path = Join-Path $directory $entry.filename
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host $_.Message }
+            throw "The restored PowerShell script did not parse: $path"
+          }
+          $count++
+        }
+        if ($count -ne 11) { throw "Expected 11 original PowerShell scripts, found $count." }
+        Write-Host "All $count restored PowerShell scripts parsed successfully."
+    - name: Clone the fixed source and apply the patch
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-04.ps1"
+    - name: Prepare constructor type preflight
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-05.ps1"
+    - name: Fetch pinned Breakpad with retry and official mirror
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-06.ps1"
+    - name: Find Visual Studio
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-07.ps1"
+    - name: Install ATL and MFC for the v14.44 toolset
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-08.ps1"
+    - name: Check actual composer style and constructor types
+      shell: cmd
+      run: |
+        call "%RUNNER_TEMP%\ayu-recipe-v25-5-6-11-1-6\step-09.cmd"
+    - name: Prepare group opening regression check
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-10.ps1"
+    - name: Verify group opening window before the heavy build
+      shell: cmd
+      run: |
+        call "%RUNNER_TEMP%\ayu-recipe-v25-5-6-11-1-6\step-11.cmd"
+    - name: Prepare group send permission regression check
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-12.ps1"
+    - name: Verify group sorting and download recovery before the heavy build
+      shell: cmd
+      run: |
+        call "%RUNNER_TEMP%\ayu-recipe-v25-5-6-11-1-6\step-13.cmd"
+    - name: Prepare stability object compilation check
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-14.ps1"
+    - name: Select bounded parallelism and a compatible dependency cache
+      id: build_config
+      shell: pwsh
+      run: |
+        $machine = Get-CimInstance Win32_OperatingSystem
+        $cores = [Environment]::ProcessorCount
+        $jobs = 2
+        if ($cores -ge 3 -and $machine.TotalVisibleMemorySize -ge 15MB -and $machine.FreePhysicalMemory -ge 10MB) {
+          $jobs = 3
+        }
+        "AYU_BUILD_JOBS=$jobs" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        $compiler = Get-ChildItem "$env:VSINSTALLPATH\VC\Tools\MSVC\14.44.*\bin\Hostx64\x64\cl.exe" |
+          Sort-Object FullName -Descending | Select-Object -First 1
+        if (-not $compiler) { throw "The pinned v14.44 compiler was not found." }
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        $inputs = [Collections.Generic.List[string]]::new()
+        $inputs.Add($env:BUILD_ROOT)
+        $inputs.Add($env:ImageVersion)
+        $inputs.Add((Get-FileHash $compiler.FullName -Algorithm SHA256).Hash)
+        foreach ($file in (Get-ChildItem "$env:BUILD_ROOT\tdesktop\Telegram\build\prepare" -Recurse -File | Sort-Object FullName)) {
+          $inputs.Add($file.FullName)
+          $inputs.Add((Get-FileHash $file.FullName -Algorithm SHA256).Hash)
+        }
+        $inputs.Add((Get-FileHash "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-6.py" -Algorithm SHA256).Hash)
+        $fingerprint = [Convert]::ToHexString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($inputs -join "`n")))).ToLowerInvariant()
+        "key=ayu-win64-msvc1444-deps-v1-$fingerprint" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        Write-Host "Using $jobs build jobs on $cores logical CPUs; dependency cache includes compiler, image, path and preparation hashes."
+        $mainInputs = @(
+          $fingerprint,
+          $env:SOURCE_SHA,
+          (Get-FileHash "$env:RUNNER_TEMP\ayu-main_cache-v25-5-6-11-1-6.py" -Algorithm SHA256).Hash,
+          "039ec86c07d1faf4bc7ba3df508deda2fd3f0221199c610874e7ef23d61ceb7c"
+        )
+        $mainFingerprint = [Convert]::ToHexString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($mainInputs -join "`n")))).ToLowerInvariant()
+        $mainPrefix = "ayu-main-win64-pch-safe-v2-$mainFingerprint-"
+        "main-prefix=$mainPrefix" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "main-key=$mainPrefix$env:PATCH_SHA256" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "AYU_MAIN_CACHE_IDENTITY=$mainPrefix" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        "AYU_MAIN_CACHE_DIR=$env:RUNNER_TEMP\ayu-main-build-cache-v2" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+        "AYU_MAIN_CACHE_CONFIGURATION=Release" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+    - name: Restore prepared dependency cache
+      id: dependency_cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      continue-on-error: true
+      timeout-minutes: 15
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '3'
+      with:
+        path: ${{ runner.temp }}/ayu-dependencies-v1
+        key: ${{ steps.build_config.outputs.key }}
+    - name: Verify and unpack cached dependencies
+      if: steps.dependency_cache.outputs.cache-hit == 'true'
+      shell: pwsh
+      run: |
+        python "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-6.py" restore "$env:BUILD_ROOT" "$env:RUNNER_TEMP\ayu-dependencies-v1" "${{ steps.build_config.outputs.key }}"
+        if ($LASTEXITCODE -ne 0) { throw "Dependency cache verification could not start." }
+    - name: Prepare and verify reusable libraries
+      shell: cmd
+      run: |
+        call "%VSDEVCMD%" -vcvars_ver=14.44
+        if errorlevel 1 exit /b 1
+        git config --global url.https://github.com/videolan/.insteadOf https://code.videolan.org/videolan/
+        if errorlevel 1 exit /b 1
+        cd /d "%BUILD_ROOT%"
+        call tdesktop\Telegram\build\prepare\win.bat silent
+        if errorlevel 1 exit /b 1
+    - name: Bundle reusable libraries without intermediate objects
+      id: dependency_bundle
+      if: steps.dependency_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      timeout-minutes: 15
+      shell: pwsh
+      run: |
+        python "$env:RUNNER_TEMP\ayu-dependency_cache-v25-5-6-11-1-6.py" pack "$env:BUILD_ROOT" "$env:RUNNER_TEMP\ayu-dependencies-v1" "${{ steps.build_config.outputs.key }}"
+        if ($LASTEXITCODE -ne 0) { throw "Optional dependency cache bundle could not be created." }
+    - name: Save prepared dependencies before compiling the application
+      if: steps.dependency_bundle.outputs.ready == 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      continue-on-error: true
+      timeout-minutes: 15
+      with:
+        path: ${{ runner.temp }}/ayu-dependencies-v1
+        key: ${{ steps.build_config.outputs.key }}
+    - name: Restore compatible application object files
+      id: application_cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      continue-on-error: true
+      timeout-minutes: 8
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '3'
+      with:
+        path: ${{ runner.temp }}/ayu-main-build-cache-v2
+        key: ${{ steps.build_config.outputs.main-key }}
+        restore-keys: ${{ steps.build_config.outputs.main-prefix }}
+    - name: Prepare libraries and build AyuGram
+      shell: cmd
+      run: |
+        call "%RUNNER_TEMP%\ayu-recipe-v25-5-6-11-1-6\step-15.cmd"
+    - name: Create the portable ZIP
+      shell: pwsh
+      run: |
+        & "$env:RUNNER_TEMP\ayu-recipe-v25-5-6-11-1-6\step-16.ps1"
+    - name: Upload the finished program
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: AyuGram-v7.0.9-self-destruct-persistence-reuse-v25-5-6-11-1-6
+        path: |
+          output/AyuGram-v7.0.9-self-destruct-persistence-reuse-v25-5-6-11-1-6.zip
+          output/AyuGram-v7.0.9-self-destruct-persistence-reuse-v25-5-6-11-1-6.zip.sha256
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+    - name: Report and bundle reusable application objects
+      id: application_bundle
+      continue-on-error: true
+      timeout-minutes: 6
+      shell: cmd
+      env:
+        AYU_MAIN_CACHE_EXACT_HIT: ${{ steps.application_cache.outputs.cache-hit }}
+      run: |
+        call "%VSDEVCMD%" -vcvars_ver=14.44
+        if errorlevel 1 exit /b 0
+        set _CL_=/MP1
+        python "%RUNNER_TEMP%\ayu-main_cache-v25-5-6-11-1-6.py" summary "%BUILD_ROOT%" "%AYU_MAIN_CACHE_DIR%" "%AYU_MAIN_CACHE_IDENTITY%"
+        if "%AYU_MAIN_CACHE_EXACT_HIT%"=="true" exit /b 0
+        python "%RUNNER_TEMP%\ayu-main_cache-v25-5-6-11-1-6.py" pack "%BUILD_ROOT%" "%AYU_MAIN_CACHE_DIR%" "%AYU_MAIN_CACHE_IDENTITY%"
+        exit /b 0
+    - name: Save application compilation cache for later changes
+      if: steps.application_bundle.outputs.ready == 'true'
+      continue-on-error: true
+      timeout-minutes: 8
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: ${{ runner.temp }}/ayu-main-build-cache-v2
+        key: ${{ steps.build_config.outputs.main-key }}
+    - name: Upload build error diagnostics
+      if: failure() && !cancelled()
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: AyuGram-build-errors-v25-5-6-11-1-6
+        path: ${{ runner.temp }}/ayu-build-errors-v25-5-6-11-1-6.txt
+        if-no-files-found: ignore
+        retention-days: 7
+on:
+  workflow_dispatch:
+  push:
+    branches:
+    - main
+    paths:
+    - .github/workflows/v25-5-6-11-1-6.yml
+    - .github/workflows/v25-5-6-11-1-6.recipe
