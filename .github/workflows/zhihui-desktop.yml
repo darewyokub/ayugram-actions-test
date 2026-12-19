@@ -143,18 +143,39 @@ jobs:
               public string Folder(string p,string g,string sub){return Path.Combine(Root,p,g,sub);}
               public string PathOf(string p,string g,string sub){return Path.Combine(Folder(p,g,sub),"数据.txt");}
               public void Init(string p,string g,string sub){var r=new Record(PathOf(p,g,sub));if(r.Original==null)r.Save();}
-              public void Add(string p){Unique(People,p);Directory.CreateDirectory(Path.Combine(Root,p));foreach(var g in Groups){Init(p,g.Name,"");foreach(var s in g.Children)Init(p,g.Name,s);}People.Add(p);Save();}
+              public void Add(string p){Unique(People,p);Directory.CreateDirectory(Path.Combine(Root,p));foreach(var g in Groups){Init(p,g.Name,"");}People.Add(p);Save();}
               public void AddGroup(string n){Unique(Groups.Select(x=>x.Name),n);foreach(var p in People)Init(p,n,"");Groups.Add(new Category{Name=n});Save();}
-              public void AddChild(Category g,string n){Unique(g.Children,n);if(n.Equals("数据.txt",StringComparison.OrdinalIgnoreCase))throw new IOException("请更换名称");foreach(var p in People)Init(p,g.Name,n);g.Children.Add(n);Save();}
-              public IEnumerable<string[]> Rows(){foreach(var g in Groups){yield return new[]{g.Name,""};foreach(var s in g.Children)yield return new[]{g.Name,s};}}
+              public Category Sheet=new Category{Name="共用表头"};
+              string originalSheet;
+              string SheetFile {get{return Path.Combine(Root,"知会表格.txt");}}
+              public void LoadSheet(){
+                  Sheet=new Category{Name="共用表头"};if(File.Exists(SheetFile)){
+                      originalSheet=File.ReadAllText(SheetFile,UTF);
+                      var lines=originalSheet.Split(new[]{"\r\n","\n"},StringSplitOptions.RemoveEmptyEntries);
+                      if(lines.Length==0||lines[0]!="知会表格 4")throw new IOException("表格配置错误");
+                      foreach(var l in lines.Skip(1)){string n=l.Substring(2);
+                          if(l.StartsWith("列\t")){Unique(Sheet.Columns,n);Sheet.Columns.Add(n);}
+                          else if(l.StartsWith("名\t")){if(n!="")Check(n);Sheet.Labels[Sheet.Columns.Last()]=n;}
+                          else if(l.StartsWith("宽\t"))Category.RestoreSize(Sheet.Widths,n);
+                          else if(l.StartsWith("高\t"))Category.RestoreSize(Sheet.Heights,n);
+                          else throw new IOException("表格设置无法读取");
+                      }
+                  }else foreach(var g in Groups){foreach(string c in g.Columns){var name=g.LabelFor(c);if(Sheet.KeyFor(name)==null)Sheet.NameColumn(Sheet.Columns.Count,name);}
+                      if(g.Heights.ContainsKey(""))Sheet.Heights[g.Name]=g.Heights[""];}
+                  if(originalSheet==null){while(Sheet.Columns.Count<2){string id="字段"+Guid.NewGuid().ToString("N");Sheet.Columns.Add(id);Sheet.Labels[id]="";}SaveSheet();}
+              }
+              public void SaveSheet(){var b=new StringBuilder("知会表格 4\r\n");foreach(string c in Sheet.Columns){b.AppendLine("列\t"+c);b.AppendLine("名\t"+Sheet.LabelFor(c));}
+                  foreach(var pair in Sheet.Widths)b.AppendLine("宽\t"+pair.Value+"\t"+pair.Key);
+                  foreach(var pair in Sheet.Heights)b.AppendLine("高\t"+pair.Value+"\t"+pair.Key);
+                  Put(SheetFile,b.ToString(),originalSheet);originalSheet=b.ToString();}
+              public string Key(Category g,string c){return g.KeyFor(c)??(g.Columns.Contains(c,StringComparer.OrdinalIgnoreCase)?"新表-"+c:c);}
           }
           class Register: Form {
               Store db;
               ListBox list=new ListBox(); TextBox search=new TextBox();
-              ListBox groups=new ListBox(); ComboBox filter=new ComboBox();
+              Category Group {get{return db.Sheet;}}
               DataGridView grid=new DataGridView(); Label title=new Label(),status=new Label(),location=new Label();
               string Current {get{return list.SelectedItem as string;}}
-              Category Group {get{return groups.SelectedItem as Category;}}
               bool busy;
               static bool testing;
               static void Error(Exception e){if(testing)throw new Exception("test",e);MessageBox.Show(e.Message,"知会",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
@@ -169,146 +190,126 @@ jobs:
                   box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   for(int i=0;i<c.Length;i++){box.RowStyles.Add(heights[i]==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));c[i].Dock=DockStyle.Fill;box.Controls.Add(c[i],0,i);}return box;
               }
-              Register(Store store){db=store;
-                  Text="知会  3.1    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+              Register(Store store){db=store;db.LoadSheet();
+                  Text="知会  4.0    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(14);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   list.IntegralHeight=false;list.HorizontalScrollbar=true;list.BorderStyle=BorderStyle.FixedSingle;
                   location.AutoSize=true;location.Margin=new Padding(10,9,0,0);location.UseMnemonic=false;
                   var top=Bar(Btn("切换数据目录",Switch),Btn("打开目录",()=>Open(db.Root)),Btn("导出 CSV",Export),location);
                   Controls.Add(Stack(new[]{55,0},top,layout));
-                  groups.IntegralHeight=false;groups.HorizontalScrollbar=true;groups.BorderStyle=BorderStyle.FixedSingle;
                   var peopleBox=Stack(new[]{49,26,36,0},Bar(Btn("＋ 人员",AddPerson),Btn("改名",RenamePerson),Btn("移除",()=>Remove(0))),new Label{Text="搜索编号或姓名"},search,list);
-                  var groupBox=Stack(new[]{33,48,0,49},new Label{Text="分类    ·    右键固定到顶部",TextAlign=ContentAlignment.MiddleLeft},Bar(Btn("＋ 分类",AddGroup),Btn("移除分类",()=>Remove(1))),groups,Bar(Btn("打开人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));})));
-                  var side=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};side.RowStyles.Add(new RowStyle(SizeType.Percent,50));side.RowStyles.Add(new RowStyle(SizeType.Percent,50));side.Controls.Add(peopleBox,0,0);side.Controls.Add(groupBox,0,1);layout.Controls.Add(side,0,0);
-                  groups.MouseDown+=delegate(object sender,MouseEventArgs e){if(e.Button!=MouseButtons.Right)return;int i=groups.IndexFromPoint(e.Location);if(i<0)return;groups.SelectedIndex=i;var g=Group;var menu=new ContextMenuStrip();menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{TryPin(g,null);});menu.Show(groups,e.Location);};
+                  layout.Controls.Add(peopleBox,0,0);
                   title.Font=new Font(Font.FontFamily,15,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=true;title.UseMnemonic=false;
-                  filter.DropDownStyle=ComboBoxStyle.DropDownList;filter.Width=110;
-                  filter.Items.Add("全部状态");filter.Items.AddRange(Record.States);filter.SelectedIndex=0;
-                  var actions=Bar(Btn("＋ 子项",AddChild),Btn("移除子项",()=>Remove(2)),Btn("＋ 添加列",AddColumn),Btn("管理列",Manage),filter);
-                  var help=new Label{Text="双击表头设置列名，拖动表头分隔线调列宽，拖动首列下边缘调行高。",ForeColor=Color.SlateGray};
+                  var actions=Bar(Btn("＋ 分类",AddGroup),Btn("移除分类",()=>Remove(1)),Btn("＋ 添加列",AddColumn),Btn("管理列",Manage),Btn("人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));}));
+                  var help=new Label{Text="双击表头设置列名，右键单元格标记颜色，右键分类名可置顶。",ForeColor=Color.SlateGray};
                   status.ForeColor=Color.Teal;status.AutoEllipsis=true;status.UseMnemonic=false;
-                  var bottom=Bar(Btn("打开当前文件夹",()=>{if(grid.CurrentRow!=null)Open(Path.GetDirectoryName(((Record)grid.CurrentRow.Tag).FileName));}));
-                  for(int i=0;i<3;i++){int k=i;var button=Btn(Record.States[k],()=>{if(grid.CurrentRow!=null)SetState(grid.CurrentRow,k);});button.BackColor=Record.Colors[i];button.ForeColor=Color.Black;bottom.Controls.Add(button);}
-                  layout.Controls.Add(Stack(new[]{45,32,55,0,50,28},title,help,actions,grid,bottom,status),1,0);
+                  layout.Controls.Add(Stack(new[]{45,32,55,0,30},title,help,actions,grid,status),1,0);
                   grid.AllowUserToAddRows=grid.AllowUserToDeleteRows=grid.RowHeadersVisible=grid.MultiSelect=false;grid.SelectionMode=DataGridViewSelectionMode.CellSelect;
                   grid.BackgroundColor=Color.White;grid.BorderStyle=BorderStyle.FixedSingle;grid.RowTemplate.Height=39;grid.ColumnHeadersHeight=38;grid.EnableHeadersVisualStyles=false;grid.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(221,233,241);
                   grid.DefaultCellStyle.SelectionForeColor=Color.Black;grid.DefaultCellStyle.SelectionBackColor=Color.LightBlue;
                   grid.AllowUserToResizeColumns=true;grid.AllowUserToResizeRows=true;grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.None;
                   grid.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-                  grid.ColumnHeaderMouseDoubleClick+=delegate(object s,DataGridViewCellMouseEventArgs e){if(e.ColumnIndex<3||Group==null||e.Button!=MouseButtons.Left)return;
-                      int slot=e.ColumnIndex-3;var g=Group;BeginInvoke(new Action(delegate{if(g==Group)try{EditHeader(g,slot);}catch(Exception ex){Error(ex);}}));};
-                  grid.CellDoubleClick+=delegate(object s,DataGridViewCellEventArgs e){if(e.RowIndex>=0&&e.ColumnIndex>=3&&grid.Columns[e.ColumnIndex].ReadOnly){int slot=e.ColumnIndex-3;BeginInvoke(new Action(delegate{try{EditHeader(Active(),slot);}catch(Exception ex){Error(ex);}}));}};
+                  grid.ColumnHeaderMouseDoubleClick+=delegate(object s,DataGridViewCellMouseEventArgs e){if(e.ColumnIndex<=0||e.Button!=MouseButtons.Left||e.ColumnIndex>Group.Columns.Count+2||grid.Columns[e.ColumnIndex].Tag!=null)return;int slot=e.ColumnIndex-1;BeginInvoke(new Action(delegate{try{EditHeader(Group,slot);}catch(Exception ex){Error(ex);}}));};
                   var timer=new System.Windows.Forms.Timer{Interval=350};bool dirty=false;
-                  Action saveSize=delegate{timer.Stop();if(!dirty)return;try{db.SaveSettings();dirty=false;}catch(Exception ex){status.Text="尺寸保存失败："+ex.Message;}};
+                  Action saveSize=delegate{timer.Stop();if(!dirty)return;try{db.SaveSheet();dirty=false;}catch(Exception ex){status.Text="尺寸保存失败："+ex.Message;}};
                   Action mark=delegate{dirty=true;timer.Stop();timer.Start();};timer.Tick+=delegate{saveSize();};FormClosing+=delegate{saveSize();};FormClosed+=delegate{timer.Dispose();};
                   grid.ColumnWidthChanged+=delegate(object s,DataGridViewColumnEventArgs e){if(busy||Group==null||e.Column.Index<0)return;Group.Widths[e.Column.Index.ToString()]=e.Column.Width;mark();};
                   grid.ColumnHeadersHeightChanged+=delegate{if(!busy&&Group!=null){Group.Widths["header"]=grid.ColumnHeadersHeight;mark();}};
-                  grid.RowHeightChanged+=delegate(object s,DataGridViewRowEventArgs e){if(busy||Group==null||e.Row.Index<0||e.Row.Cells[0].Tag==null)return;Group.Heights[(string)e.Row.Cells[0].Tag]=e.Row.Height;mark();};
+                  grid.RowHeightChanged+=delegate(object s,DataGridViewRowEventArgs e){if(busy||Group==null||e.Row.Index<0||e.Row.Cells[0].Tag==null)return;Group.Heights[((Category)e.Row.Tag).Name]=e.Row.Height;mark();};
                   int drag=-1,startY=0,startHeight=0;
                   Func<int,int,int> edge=(x,y)=>{var h=grid.HitTest(x,y-3);if(h.ColumnIndex!=0||h.RowIndex<0)return -1;var rect=grid.GetCellDisplayRectangle(0,h.RowIndex,false);return Math.Abs(rect.Bottom-y)<=4?h.RowIndex:-1;};
                   grid.MouseDown+=delegate(object s,MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;drag=edge(e.X,e.Y);if(drag>=0){startY=e.Y;startHeight=grid.Rows[drag].Height;grid.Capture=true;}};
                   grid.MouseMove+=delegate(object s,MouseEventArgs e){if(e.Button==MouseButtons.Left&&drag>=0&&drag<grid.Rows.Count){grid.Rows[drag].Height=Math.Max(12,Math.Min(65536,startHeight+e.Y-startY));grid.Cursor=Cursors.HSplit;}
                       else if(edge(e.X,e.Y)>=0)grid.Cursor=Cursors.HSplit;else if(grid.Cursor==Cursors.HSplit)grid.Cursor=Cursors.Default;};
                   grid.MouseUp+=delegate{if(drag>=0){drag=-1;grid.Capture=false;grid.Cursor=Cursors.Default;}};
-                  grid.CellClick+=delegate(object sender,DataGridViewCellEventArgs e){if(e.RowIndex>=0&&e.ColumnIndex==1){var row=grid.Rows[e.RowIndex];SetState(row,(Array.IndexOf(Record.States,((Record)row.Tag).State)+1)%3);}};
-                  grid.CellMouseDown+=delegate(object sender,DataGridViewCellMouseEventArgs e){if(e.Button!=MouseButtons.Right||e.RowIndex<0||Group==null)return;var row=grid.Rows[e.RowIndex];string sub=(string)row.Cells[0].Tag;var g=Group;var menu=new ContextMenuStrip();bool pin=sub==""?g.Pinned:g.FixedRows.Contains(sub);menu.Items.Add((pin?"取消固定":"固定到顶部")+(sub==""?" · 分类":" · 子项"),null,delegate{TryPin(g,sub==""?null:sub);});menu.Show(System.Windows.Forms.Cursor.Position);};
-                  grid.CellValidating+=delegate(object sender,DataGridViewCellValidatingEventArgs e){if(busy||e.RowIndex<0||e.ColumnIndex<2)return;try{WriteCell(grid.Rows[e.RowIndex],e.ColumnIndex,Convert.ToString(e.FormattedValue));}catch(Exception ex){e.Cancel=true;Error(ex);}};
-                  list.SelectedIndexChanged+=delegate{ShowRows();};groups.SelectedIndexChanged+=delegate{ShowRows();};filter.SelectedIndexChanged+=delegate{ShowRows();};search.TextChanged+=delegate{if(!busy)RefreshList(Current);};
+                  grid.CellMouseDown+=delegate(object sender,DataGridViewCellMouseEventArgs e){
+                      if(e.Button!=MouseButtons.Right||e.RowIndex<0||e.ColumnIndex<0||!grid.EndEdit())return;
+                      var cell=grid.Rows[e.RowIndex].Cells[e.ColumnIndex];grid.CurrentCell=cell;var menu=new ContextMenuStrip();
+                      for(int i=0;i<3;i++){int index=i;var item=menu.Items.Add(Record.States[i],null,delegate{try{SetState(cell,index);}catch(Exception ex){Error(ex);}});item.BackColor=Record.Colors[i];}
+                      if(e.ColumnIndex==0){var g=(Category)cell.OwningRow.Tag;menu.Items.Add(new ToolStripSeparator());menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{try{Pin(g);}catch(Exception ex){Error(ex);}});}
+                      menu.Show(System.Windows.Forms.Cursor.Position);
+                  };
+                  grid.CellValidating+=delegate(object sender,DataGridViewCellValidatingEventArgs e){if(busy||e.RowIndex<0||e.ColumnIndex<1)return;try{WriteCell(grid.Rows[e.RowIndex].Cells[e.ColumnIndex],Convert.ToString(e.FormattedValue));}catch(Exception ex){e.Cancel=true;Error(ex);}};
+                  list.SelectedIndexChanged+=delegate{ShowRows();};search.TextChanged+=delegate{if(!busy)RefreshList(Current);};
                   Reload(null,null);
               }
-              static void Open(string path){if(!Directory.Exists(path))throw new IOException("文件夹不存在");System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");}
-              void Switch(){string path=Choose(db.Root);if(path==null)return;db=new Store(path);Reload(null,null);}
-              void WriteCell(DataGridViewRow row,int i,string value){
-                  var r=row.Tag as Record;if(r==null)return;
-                  if(i==2){string old=r.Value;if(old==value)return;r.Value=value;try{r.Save();}catch{r.Value=old;throw;}}
-                  else{var c=row.Cells[i];string old=(string)c.Tag;if((old??"")==value)return;if(grid.Columns[i].ReadOnly)return;string file=Category.FieldPath(r.FileName,Group.Columns[i-3]);Store.Put(file,value,old);c.Tag=value;}
-                  status.Text="已保存  ·  "+grid.Columns[i].HeaderText+"    "+Path.GetDirectoryName(r.FileName);
+              class Entry {public string File,Text,StateFile,Raw; public Record Legacy;}
+              void Shade(DataGridViewCell cell,int index){var color=Record.Colors[index];cell.Style.BackColor=color;cell.Style.SelectionBackColor=color;cell.ToolTipText=Record.States[index];}
+              void SetState(DataGridViewCell cell,int index){var item=(Entry)cell.Tag;string state=Record.States[index];Store.Put(item.StateFile,state,item.Raw);item.Raw=state;Shade(cell,index);status.Text="当前单元格已标记为"+state;}
+              void WriteCell(DataGridViewCell cell,string value){var item=cell.Tag as Entry;if(item==null||(item.Text??"")==value)return;
+                  if(item.Legacy!=null){item.Legacy.Value=value;item.Legacy.Save();}else Store.Put(item.File,value,item.Text);item.Text=value;status.Text="已保存  ·  "+item.File;}
+              void LoadCell(DataGridViewCell cell,string path,string key,Record record){
+                  var entry=new Entry();entry.StateFile=Path.Combine(Path.GetDirectoryName(path),"标记-"+key+".txt");
+                  if(File.Exists(entry.StateFile))entry.Raw=File.ReadAllText(entry.StateFile,Store.UTF);
+                  int state=Array.IndexOf(Record.States,entry.Raw??(cell.ColumnIndex==0?record.State:"未处理"));
+                  if(state<0)throw new IOException("标记文件错误："+entry.StateFile);
+                  if(cell.ColumnIndex>0){if(cell.OwningColumn.Tag!=null){entry.Legacy=record;entry.File=path;entry.Text=record.Value;}
+                  else{entry.File=Category.FieldPath(path,key.Substring(2));entry.Text=File.Exists(entry.File)?File.ReadAllText(entry.File,Store.UTF):null;}cell.Value=entry.Text??"";}
+                  cell.Tag=entry;Shade(cell,state);
               }
-              void Reload(string person,Category group){busy=true;location.Text="数据目录    "+db.Root;groups.Items.Clear();foreach(var x in db.Groups.OrderByDescending(g=>g.Pinned))groups.Items.Add(x);if(groups.Items.Count>0)groups.SelectedIndex=group==null?0:Math.Max(0,groups.Items.IndexOf(group));search.Clear();filter.SelectedIndex=0;busy=false;RefreshList(person);}
-              void RenamePerson(){string p=Current;if(p==null)throw new IOException("请先选择人员");string n=Ask("编辑人员名称","更改编号和姓名，同时重命名人员文件夹",p);if(n==null)return;n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>db.Rename(p,n),n,Group);}
-              void TryPin(Category g,string sub){try{Change(()=>{if(sub==null)g.Pinned=!g.Pinned;else if(!g.FixedRows.Remove(sub))g.FixedRows.Add(sub);db.SaveSettings();},Current,g);}catch(Exception e){Error(e);}}
-              void AddColumn(){var g=Active();EditHeader(g,g.Columns.Count);}
-              void EditHeader(Category g,int i){string old=i<g.Columns.Count?g.LabelFor(g.Columns[i]):"";string n=Ask("自定义表头 · "+g.Name,"输入列名，同一分类的人员共用表头",old);if(n==null||old==n)return;Change(()=>{g.NameColumn(i,n);db.SaveSettings();},Current,g);}
-              void Manage(){var g=Active();using(var d=new Form{Text="管理列 · "+g.Name,Font=Font,ClientSize=new Size(435,360),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(12)}){
-                  var items=new ListBox{IntegralHeight=false};var cols=g.Columns.ToList();Action<int> sync=i=>{items.Items.Clear();items.Items.AddRange(cols.Select(k=>g.LabelFor(k)).ToArray());if(items.Items.Count>0)items.SelectedIndex=Math.Max(0,Math.Min(i,items.Items.Count-1));};sync(0);
-                  Action<int> move=delta=>{int i=items.SelectedIndex,j=i+delta;if(i<0||j<0||j>=cols.Count)return;string key=cols[i];cols.RemoveAt(i);cols.Insert(j,key);sync(j);};
-                  var ok=Btn("保存",delegate{});ok.DialogResult=DialogResult.OK;d.Controls.Add(Stack(new[]{56,0,58},new Label{Text="自定义列从左到右排列。移除只隐藏该列，重新添加同名列可读取原数据。"},items,Bar(Btn("上移",()=>move(-1)),Btn("下移",()=>move(1)),Btn("移除列",()=>{int i=items.SelectedIndex;if(i>=0){cols.RemoveAt(i);sync(i);}}),ok)));
-                  if(d.ShowDialog(this)==DialogResult.OK)Change(()=>{g.Columns=cols;db.SaveSettings();},Current,g);}}
-              void RefreshList(string p){busy=true;list.BeginUpdate();list.Items.Clear();foreach(var n in db.People)if(n.Replace(" ","").Contains(search.Text.Trim().Replace(" ","")))list.Items.Add(n);if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));list.EndUpdate();busy=false;ShowRows();}
-              void Shade(DataGridViewRow row){var r=(Record)row.Tag;var c=Record.Colors[Array.IndexOf(Record.States,r.State)];row.DefaultCellStyle.BackColor=c;row.Cells[1].Style.SelectionBackColor=c;row.Cells[1].Value=r.State;}
               void ShowRows(){if(busy)return;busy=true;try{
-                  grid.Rows.Clear();grid.Columns.Clear();status.Text="";title.Text=Current??"请先添加或选择人员";var g=Group;
-                  if(g==null){status.Text="点击左侧的“＋ 分类”添加分类";return;}
-                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="",ReadOnly=true,Width=142,Frozen=true});
-                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="状态",ReadOnly=true,Width=105});
-                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="数据",Width=155});
-                  foreach(string key in g.Columns)grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=g.LabelFor(key),Width=165,ToolTipText="双击表头改名"});
-                  for(int blank=g.Columns.Count;blank<2;blank++)grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="",ReadOnly=true,Width=165,ToolTipText="双击设置列名"});
-                  int dimension;grid.ColumnHeadersHeight=g.Widths.TryGetValue("header",out dimension)?Math.Max(12,dimension):38;
-                  foreach(DataGridViewColumn c in grid.Columns)if(g.Widths.TryGetValue(c.Index.ToString(),out dimension))c.Width=dimension;
-                  grid.Columns[2].DisplayIndex=grid.Columns.Count-1;grid.Columns[1].DisplayIndex=grid.Columns.Count-1;
-                  foreach(DataGridViewColumn col in grid.Columns)col.SortMode=DataGridViewColumnSortMode.NotSortable;
-                  if(Current==null)return;int[] counts=new int[3];
-                  foreach(string sub in new[]{""}.Concat(g.Children.OrderByDescending(x=>g.FixedRows.Contains(x)))){
-                      var r=new Record(db.PathOf(Current,g.Name,sub));if(r.Original==null)throw new IOException("文件缺失，请检查备份："+r.FileName);
-                      int k=Array.IndexOf(Record.States,r.State);counts[k]++;if(filter.SelectedIndex>0&&filter.SelectedIndex!=k+1)continue;
-                      var row=grid.Rows[grid.Rows.Add(sub==""?g.Name:(g.FixedRows.Contains(sub)?"★  ":"")+sub,r.State,r.Value)];row.Tag=r;row.Cells[0].Tag=sub;Shade(row);if(g.Heights.TryGetValue(sub,out dimension))row.Height=dimension;
-                      for(int j=0;j<g.Columns.Count;j++){string text=Category.Field(r.FileName,g.Columns[j]);row.Cells[j+3].Tag=text;row.Cells[j+3].Value=text??"";}
+                  grid.Rows.Clear();grid.Columns.Clear();title.Text=Current==null?"请选择或添加人员":Current+"      "+db.Groups.Count+" 个分类";
+                  status.Text="白色  未处理      黄色  等待中      绿色  已处理";
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="",Width=150,ReadOnly=true,Frozen=true});
+                  foreach(string key in Group.Columns)grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=Group.LabelFor(key),Width=165,ToolTipText="双击设置列名"});
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="数据",Width=165,Tag="legacy"});
+                  int d;grid.ColumnHeadersHeight=Group.Widths.TryGetValue("header",out d)?Math.Max(12,d):38;
+                  foreach(DataGridViewColumn c in grid.Columns){c.SortMode=DataGridViewColumnSortMode.NotSortable;if(Group.Widths.TryGetValue(c.Index.ToString(),out d))c.Width=d;}
+                  if(Current==null)return;
+                  foreach(var g in db.Groups.OrderByDescending(x=>x.Pinned)){
+                      string path=db.PathOf(Current,g.Name,"");var r=new Record(path);if(r.Original==null)throw new IOException("数据文件缺失："+path);
+                      var row=grid.Rows[grid.Rows.Add()];row.Tag=g;row.Cells[0].Value=g.ToString();LoadCell(row.Cells[0],path,"分类",r);
+                      for(int i=0;i<Group.Columns.Count;i++)LoadCell(row.Cells[i+1],path,"列-"+db.Key(g,Group.Columns[i]),r);
+                      LoadCell(row.Cells[grid.Columns.Count-1],path,"数据",r);if(Group.Heights.TryGetValue(g.Name,out d))row.Height=d;
                   }
-                  title.Text=Current+"      未处理 "+counts[0]+"    等待中 "+counts[1]+"    已处理 "+counts[2];
-                  status.Text=db.Groups.Count==0?"点击“＋ 分类”建立全员共用的分类。":"数据保存在所选目录。复制整个目录即可备份。";
+                  if(db.Groups.Count==0)status.Text="点击“＋ 分类”添加第一行。";
               }catch(Exception e){status.Text="读取失败";Error(e);}finally{busy=false;}}
-              void SetState(DataGridViewRow row,int index){var r=(Record)row.Tag;string old=r.State;r.State=Record.States[index];try{r.Save();}catch(Exception e){r.State=old;Error(e);return;}Shade(row);
-                  if(filter.SelectedIndex>0){BeginInvoke(new Action(ShowRows));return;}
-                  var all=grid.Rows.Cast<DataGridViewRow>().Select(x=>(Record)x.Tag).ToList();title.Text=Current+"      "+String.Join("    ",Record.States.Select(s=>s+" "+all.Count(x=>x.State==s)));status.Text="已保存  ·  "+r.FileName;
-              }
+              void Reload(string person,Category ignored){busy=true;location.Text="数据目录    "+db.Root;search.Clear();busy=false;RefreshList(person);}
+              void Pin(Category g){Change(()=>{g.Pinned=!g.Pinned;db.SaveSettings();},Current,null);}
+              static void Open(string path){if(!Directory.Exists(path))throw new IOException("文件夹不存在");System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");}
+              void Switch(){string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;Reload(null,null);}
+              void RenamePerson(){string p=Current;if(p==null)throw new IOException("请先选择人员");string n=Ask("编辑人员名称","更改编号和姓名，同时重命名人员文件夹",p);if(n==null)return;n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>db.Rename(p,n),n,Group);}
+              void AddColumn(){var g=Group;EditHeader(g,g.Columns.Count);}
+              void EditHeader(Category g,int i){string old=i<g.Columns.Count?g.LabelFor(g.Columns[i]):"";string n=Ask("自定义表头 · "+g.Name,"输入列名，所有分类共用表头",old);if(n==null||old==n)return;Change(()=>{g.NameColumn(i,n);db.SaveSheet();},Current,g);}
+              void Manage(){var g=Group;using(var d=new Form{Text="管理列 · "+g.Name,Font=Font,ClientSize=new Size(435,360),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(12)}){
+                  var items=new ListBox{IntegralHeight=false};var cols=g.Columns.ToList();Action<int> sync=i=>{items.Items.Clear();items.Items.AddRange(cols.Select(k=>(g.LabelFor(k)==""?"（空白列）":g.LabelFor(k))).ToArray());if(items.Items.Count>0)items.SelectedIndex=Math.Max(0,Math.Min(i,items.Items.Count-1));};sync(0);
+                  Action<int> move=delta=>{int i=items.SelectedIndex,j=i+delta;if(i<0||j<0||j>=cols.Count)return;string key=cols[i];cols.RemoveAt(i);cols.Insert(j,key);sync(j);};
+                  var ok=Btn("保存",delegate{});ok.DialogResult=DialogResult.OK;d.Controls.Add(Stack(new[]{56,0,58},new Label{Text="自定义列从左到右排列。移除只隐藏该列，原有文件保留。"},items,Bar(Btn("上移",()=>move(-1)),Btn("下移",()=>move(1)),Btn("移除列",()=>{int i=items.SelectedIndex;if(i>=0){cols.RemoveAt(i);sync(i);}}),ok)));
+                  if(d.ShowDialog(this)==DialogResult.OK)Change(()=>{g.Columns=cols;db.SaveSheet();},Current,g);}}
+              void RefreshList(string p){busy=true;list.BeginUpdate();list.Items.Clear();foreach(var n in db.People)if(n.Replace(" ","").Contains(search.Text.Trim().Replace(" ","")))list.Items.Add(n);if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));list.EndUpdate();busy=false;ShowRows();}
               string Ask(string caption,string label,string initial=""){using(var d=new Form{Text=caption,Font=Font,ClientSize=new Size(460,155),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Padding=new Padding(12)}){
                   var input=new TextBox{MaxLength=60,Text=initial};var ok=Btn("确定",delegate{});ok.DialogResult=DialogResult.OK;var cancel=Btn("取消",delegate{});cancel.DialogResult=DialogResult.Cancel;
                   d.Controls.Add(Stack(new[]{35,42,0},new Label{Text=label},input,Bar(ok,cancel)));d.AcceptButton=ok;d.CancelButton=cancel;return d.ShowDialog(this)==DialogResult.OK?input.Text.Trim():null;}}
-              void Change(Action a,string p,Category g){try{a();Reload(p,g);}catch{db=new Store(db.Root);Reload(p,null);throw;}}
+              void Change(Action a,string p,Category g){try{a();Reload(p,g);}catch{db=new Store(db.Root);db.LoadSheet();Reload(p,null);throw;}}
               void AddPerson(){string n=Ask("添加人员","输入编号和姓名，例如 137 张三（用空格分隔）");if(n!=null){n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>db.Add(n),n,Group);}}
-              void AddGroup(){string n=Ask("添加共用分类","分类名称（同步至所有人员）");if(n!=null){Change(()=>db.AddGroup(n),Current,null);groups.SelectedIndex=groups.Items.Count-1;}}
-              Category Active(){if(Group!=null)return Group;if(grid.CurrentRow!=null)return db.Groups.First(x=>x.Name==(string)grid.CurrentRow.Cells[0].Value);throw new IOException("请从左侧列表选择分类");}
-              void AddChild(){var g=Active();string n=Ask("添加共用子项","所属分类："+g.Name+"   ·   输入子项名称");if(n!=null)Change(()=>db.AddChild(g,n),Current,g);}
-              void Remove(int kind){var g=kind==0?null:Active();string n=kind==0?Current:kind==1?g.Name:grid.CurrentRow==null?null:(string)grid.CurrentRow.Cells[0].Tag;
+              void AddGroup(){string n=Ask("添加共用分类","分类名称（同步至所有人员）");if(n!=null){Change(()=>db.AddGroup(n),Current,null);}}
+              void Remove(int kind){var g=grid.CurrentRow==null?null:grid.CurrentRow.Tag as Category;string n=kind==0?Current:g==null?null:g.Name;
                   if(String.IsNullOrEmpty(n))throw new IOException("请先选中要移除的人员或项目");
                   if(MessageBox.Show("确定移除“"+n+"”？"+(kind==0?"":"此操作影响全部人员。")+"\n原文件保留，添加同名项目可重新读取。","移除确认",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-                  Change(()=>{if(kind==0)db.People.Remove(n);else if(kind==1)db.Groups.Remove(g);else g.Children.Remove(n);db.Save();},Current,kind==2?g:null);
+                  Change(()=>{if(kind==0)db.People.Remove(n);else db.Groups.Remove(g);db.Save();},Current,null);
               }
               static string Quote(string s){s=s??"";if(s.TrimStart().Length>0&&"=+-@".Contains(s.TrimStart()[0]))s="'"+s;return "\""+s.Replace("\"","\"\"")+"\"";}
               void Export(){using(var d=new SaveFileDialog{Filter="Excel CSV|*.csv",FileName="知会登记表.csv",InitialDirectory=db.Root}){if(d.ShowDialog()!=DialogResult.OK)return;
                   if(!d.FileName.EndsWith(".csv",StringComparison.OrdinalIgnoreCase))throw new IOException("请选择 CSV 文件");
-                  var cols=db.Groups.SelectMany(x=>x.Columns.Select(k=>x.LabelFor(k))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();var b=new StringBuilder();
-                  b.AppendLine(String.Join(",",new[]{"人员","分类","子项","数据","状态"}.Concat(cols).Select(Quote)));
-                  foreach(var p in db.People)foreach(var a in db.Rows()){var r=new Record(db.PathOf(p,a[0],a[1]));if(r.Original==null)throw new IOException("缺失文件："+r.FileName);var g=db.Groups.First(x=>x.Name==a[0]);b.AppendLine(String.Join(",",new[]{p,a[0],a[1],r.Value,r.State}.Concat(cols.Select(key=>g.KeyFor(key)!=null?Category.Field(r.FileName,g.KeyFor(key)):"")).Select(Quote)));}File.WriteAllText(d.FileName,b.ToString(),Store.UTF);}}
+                  var b=new StringBuilder();b.AppendLine(String.Join(",",new[]{"人员","分类"}.Concat(Group.Columns.Select(k=>Group.LabelFor(k))).Concat(new[]{"数据"}).Select(Quote)));
+                  foreach(var p in db.People)foreach(var g in db.Groups.OrderByDescending(x=>x.Pinned)){var r=new Record(db.PathOf(p,g.Name,""));b.AppendLine(String.Join(",",new[]{p,g.Name}.Concat(Group.Columns.Select(k=>Category.Field(r.FileName,db.Key(g,k)))).Concat(new[]{r.Value}).Select(Quote)));}File.WriteAllText(d.FileName,b.ToString(),Store.UTF);}}
               static int Test(){string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
-                  var db=new Store(dir);db.Add("137 张三");db.AddGroup("家庭联系");db.Add("136 李四");db.AddChild(db.Groups[0],"父亲");db.Add("001 王五");
+                  var db=new Store(dir);db.Add("137 张三");db.AddGroup("爸");db.AddGroup("妈");db.Add("136 李四");
+                  db.Groups[0].Children.Add("旧项目");db.Save();db.Init("137 张三","爸","旧项目");
                   using(var app=new Register(db)){
-                      if(app.grid.Rows.Count!=2||app.grid.Columns.Count!=5)return 2;
-                      if(app.grid.Columns[0].HeaderText!=""||app.grid.Columns[3].HeaderText!=""||app.grid.Columns[4].HeaderText!="")return 18;
-                      var row=app.grid.Rows[1];var r=(Record)row.Tag;if(row.DefaultCellStyle.BackColor!=Color.White)return 3;
-                      r.Value="0012.50 中文";app.SetState(row,1);if(row.DefaultCellStyle.BackColor!=Record.Colors[1])return 4;
-                      app.list.SelectedIndex=1;row=app.grid.Rows[1];if(((Record)row.Tag).Value!=""||((Record)row.Tag).State!="未处理")return 5;
-                      app.SetState(row,2);if(row.DefaultCellStyle.BackColor!=Record.Colors[2])return 6;
-                      app.list.SelectedIndex=2;if(app.grid.Rows.Count!=2)return 7;
+                      if(app.grid.Rows.Count!=2||app.grid.Columns.Count!=4||app.grid.Columns[1].HeaderText!="")return 2;
+                      if(app.grid.Columns.Cast<DataGridViewColumn>().Any(c=>c.HeaderText=="状态"))return 3;
+                      app.Group.NameColumn(0,"手机号");app.Group.NameColumn(1,"地址");app.ShowRows();
+                      var row=app.grid.Rows[0];app.WriteCell(row.Cells[1],"00137");row.Cells[1].Value="00137";
+                      app.SetState(row.Cells[1],1);if(row.Cells[1].Style.BackColor!=Record.Colors[1]||row.Cells[0].Style.BackColor!=Color.White||row.Cells[2].Style.BackColor!=Color.White||app.grid.Rows[1].Cells[1].Style.BackColor!=Color.White)return 4;
+                      app.SetState(row.Cells[2],2);app.grid.Columns[1].Width=222;row.Height=65;db.SaveSheet();app.Pin(db.Groups[1]);
+                      app.list.SelectedIndex=1;if(app.grid.Rows[1].Cells[1].Style.BackColor!=Color.White)return 5;
                   }
-                  using(var app=new Register(new Store(dir))){var r=(Record)app.grid.Rows[1].Tag;if(r.State!="等待中"||r.Value!="0012.50 中文"||r.FileName!=Path.Combine(dir,@"137 张三\家庭联系\父亲\数据.txt"))return 8;app.list.SelectedIndex=1;if(((Record)app.grid.Rows[1].Tag).State!="已处理")return 9;}
-                  db.AddGroup("爸");var g=db.Groups.Last();g.NameColumn(0,"手机号");g.NameColumn(1,"住址");g.NameColumn(2,"备用电话");db.AddChild(g,"家里");db.AddChild(g,"公司");
-                  using(var app=new Register(db)){
-                      if(app.groups.Items.Count!=2)return 10;app.groups.SelectedIndex=1;
-                      if(app.grid.Columns[0].HeaderText!=""||app.grid.Columns[3].DisplayIndex!=1||app.grid.Columns[4].DisplayIndex!=2)return 11;
-                      app.WriteCell(app.grid.Rows[0],3,"0013700000000");app.WriteCell(app.grid.Rows[0],4,"上海市 101 室");app.WriteCell(app.grid.Rows[2],5,"021-001");app.grid.Columns[3].Width=222;app.grid.Rows[2].Height=68;g.NameColumn(0,"个人手机");app.TryPin(g,null);app.TryPin(g,"公司");
-                      if(app.Group!=g||app.groups.SelectedIndex!=0)return 12;
-                  }
-                  db.Rename("137 张三","137 张小三");try{db.Rename("137 张小三","136 李四");return 13;}catch(IOException){}
-                  using(var app=new Register(new Store(dir))){
-                      if(app.grid.Columns[3].HeaderText!="个人手机"||app.grid.Columns[3].Width!=222||app.grid.Rows[1].Height!=68)return 19;
-                      if(app.Current!="137 张小三"||!app.Group.Pinned||app.Group.Name!="爸")return 14;
-                      if((string)app.grid.Rows[0].Cells[3].Value!="0013700000000"||(string)app.grid.Rows[0].Cells[4].Value!="上海市 101 室"||(string)app.grid.Rows[1].Cells[5].Value!="021-001")return 15;
-                      app.list.SelectedIndex=1;if((string)app.grid.Rows[0].Cells[3].Value!="")return 16;
-                      app.list.SelectedIndex=0;app.groups.SelectedIndex=1;if(((Record)app.grid.Rows[1].Tag).State!="等待中")return 17;
-                  }
+                  db.Rename("137 张三","137 张小三");
+                  using(var app=new Register(new Store(dir))){var row=app.grid.Rows[1];if(app.Current!="137 张小三"||row.Cells[1].Style.BackColor!=Record.Colors[1]||row.Cells[2].Style.BackColor!=Record.Colors[2]||(string)row.Cells[1].Value!="00137")return 6;
+                      if(row.Height!=65||app.grid.Columns[1].Width!=222||app.grid.Columns[2].HeaderText!="地址")return 7;app.SetState(row.Cells[1],0);if(row.Cells[2].Style.BackColor!=Record.Colors[2])return 8;}
+                  if(!File.Exists(db.PathOf("137 张小三","爸","旧项目")))return 9;
                   Directory.Delete(dir,true);return 0;
               }
               [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
@@ -320,7 +321,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Compile x64 and verify local storage and verify blank headers, data and resizing
+      - name: Compile and verify category rows and independent cell colors
         shell: pwsh
         run: |
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll Zhihui.cs
@@ -331,6 +332,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v3.1-Windows-x64
+          name: Zhihui-v4-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
