@@ -392,6 +392,46 @@ jobs:
                   string path=Canon(dir);
                   if(Canon(data.Root).StartsWith(path,StringComparison.OrdinalIgnoreCase)||File.Exists(Path.Combine(dir,"知会清单.txt"))||data.People.Any(p=>path.StartsWith(Canon(Path.Combine(data.Root,p)),StringComparison.OrdinalIgnoreCase)))throw new IOException("请选择独立的进度文件夹，不能与表格目录相同或位于人员文件夹内。");
               }
+              static readonly string[] labels46={"未处理","正在处理","处理完成","处理失败"};
+              static readonly Color[] colors46={Color.White,Color.FromArgb(255,230,107),Color.FromArgb(132,226,156),Color.FromArgb(255,135,135)};
+              readonly Dictionary<string,string> flags=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+              string FlagFile(string person){return Path.Combine(notesRoot,"名单状态",person+".txt");}
+              int PersonState(string person){string raw;return flags.TryGetValue(person,out raw)?Math.Max(0,Array.IndexOf(labels46,raw.Trim())):0;}
+              void ReadFlags(){
+                  flags.Clear();int failed=0;
+                  if(notesRoot!=null)foreach(string person in db.People){try{
+                      string path=FlagFile(person);if(!File.Exists(path))continue;
+                      string raw=File.ReadAllText(path,Store.UTF);if(Array.IndexOf(labels46,raw.Trim())<0){failed++;continue;}flags[person]=raw;
+                  }catch(IOException){failed++;}catch(UnauthorizedAccessException){failed++;}}
+                  list.Invalidate();if(failed>0)Error(new IOException("有 "+failed+" 条名单状态无法读取，暂以白色显示。请检查进度目录下的名单状态文件。"));
+              }
+              void SetPersonState(string person,int k){
+                  CheckNotes(db,notesRoot);string old;flags.TryGetValue(person,out old);
+                  if(k!=PersonState(person)){Store.Put(FlagFile(person),labels46[k],old);flags[person]=labels46[k];list.Invalidate();}
+                  status.Text=person+"  ·  "+labels46[k];
+              }
+              ContextMenuStrip PersonMenu(string person){
+                  var menu=new ContextMenuStrip();
+                  for(int i=0;i<labels46.Length;i++){int k=i;
+                      var item=new ToolStripMenuItem(labels46[k]){BackColor=colors46[k],ForeColor=Color.Black,Checked=k==PersonState(person)};
+                      item.Click+=delegate{try{SetPersonState(person,k);}catch(Exception ex){Error(ex);}};menu.Items.Add(item);
+                  }
+                  return menu;
+              }
+              void PersonClick(object sender,MouseEventArgs e){
+                  if(e.Button!=MouseButtons.Right)return;int i=list.IndexFromPoint(e.Location);if(i<0||i>=list.Items.Count||!list.GetItemRectangle(i).Contains(e.Location))return;
+                  string person=list.Items[i].ToString();list.SelectedIndex=i;if(Current!=person)return;
+                  try{if(notesRoot==null)SelectNotes();if(notesRoot==null)return;
+                      var menu=PersonMenu(person);menu.Closed+=delegate{if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(menu.Dispose));};menu.Show(list,e.Location);
+                  }catch(Exception ex){Error(ex);}
+              }
+              void DrawPerson(object sender,DrawItemEventArgs e){
+                  if(e.Index<0||e.Index>=list.Items.Count)return;string person=list.Items[e.Index].ToString();
+                  using(var ink=new SolidBrush(colors46[PersonState(person)]))e.Graphics.FillRectangle(ink,e.Bounds);
+                  Rectangle r=e.Bounds;r.Inflate(-4,0);
+                  TextRenderer.DrawText(e.Graphics,person,list.Font,r,Color.Black,TextFormatFlags.NoPrefix|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+                  if(e.Index==list.SelectedIndex)using(var pen=new Pen(PhoneGrid.Accent,2))e.Graphics.DrawRectangle(pen,e.Bounds.Left+1,e.Bounds.Top+1,e.Bounds.Width-2,e.Bounds.Height-2);
+              }
               string NoteFile(string person){return Path.Combine(notesRoot,person+".txt");}
               bool FlushNote(){
                   noteTimer.Stop();if(!notesChanged)return true;
@@ -424,7 +464,7 @@ jobs:
                   if(!FlushNote())return;
                   using(var d=new FolderBrowserDialog{Description="请选择独立的进度文件夹。每个人单独保存为 TXT，切换目录不会移动旧记录。",SelectedPath=notesRoot??""}){
                       if(d.ShowDialog(this)!=DialogResult.OK)return;
-                      CheckNotes(db,d.SelectedPath);notesRoot=d.SelectedPath;
+                      CheckNotes(db,d.SelectedPath);notesRoot=d.SelectedPath;ReadFlags();
                       noteTip.SetToolTip(directoryLabel,notesRoot);LoadNote();
                       if(!testing)Microsoft.Win32.Registry.SetValue(prefs,Canon(db.Root),notesRoot);
                   }
@@ -439,10 +479,14 @@ jobs:
                   Store.Check(newName);if(notesRoot==null){db.Rename(oldName,newName);return;}
                   CheckNotes(db,notesRoot);
                   if(Canon(notesRoot).StartsWith(Canon(Path.Combine(db.Root,newName)),StringComparison.OrdinalIgnoreCase))throw new IOException("人员文件夹不能与进度目录重叠");
+                  string prev=FlagFile(oldName),next=FlagFile(newName);
+                  if(File.Exists(next)||Directory.Exists(next))throw new IOException("已存在同名名单状态文件，未覆盖");
                   string from=NoteFile(oldName),to=NoteFile(newName);
                   if(File.Exists(to)||Directory.Exists(to))throw new IOException("已存在同名进度文件，未覆盖");
                   bool move=File.Exists(from);if(move){if(loadedText==null||File.ReadAllText(from,Store.UTF)!=loadedText)throw new IOException("请先检查现有进度文件");File.Move(from,to);}
-                  try{db.Rename(oldName,newName);}catch{if(move)File.Move(to,from);throw;}
+                  bool moved=false;
+                  try{if(File.Exists(prev)){File.Move(prev,next);moved=true;}db.Rename(oldName,newName);}catch{if(moved)File.Move(next,prev);if(move)File.Move(to,from);throw;}
+                  ReadFlags();
               }
               Control NoteBox(){
                   var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=2,BackColor=Color.FromArgb(224,241,241),Padding=new Padding(3),Margin=new Padding(0),BorderStyle=BorderStyle.FixedSingle};
@@ -461,11 +505,11 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  4.5    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+                  Text="知会  4.6    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
-                  list.DrawItem+=delegate(object sender,DrawItemEventArgs e){if(e.Index<0)return;bool selected=e.Index==list.SelectedIndex;using(var ink=new SolidBrush(selected?PhoneGrid.Accent:Color.White))e.Graphics.FillRectangle(ink,e.Bounds);TextRenderer.DrawText(e.Graphics,list.Items[e.Index].ToString(),list.Font,e.Bounds,selected?Color.White:Color.Black,TextFormatFlags.NoPrefix|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);e.DrawFocusRectangle();};
+                  list.DrawItem+=DrawPerson;list.MouseDown+=PersonClick;
                   title.TextAlign=status.TextAlign=ContentAlignment.MiddleCenter;
                   list.IntegralHeight=false;list.HorizontalScrollbar=true;list.BorderStyle=BorderStyle.FixedSingle;
                   location.AutoSize=true;location.Margin=new Padding(10,9,0,0);location.UseMnemonic=false;
@@ -598,7 +642,7 @@ jobs:
                   }
                   if(db.Groups.Count==0)status.Text="点击“添加行”添加第一行。";
               }catch(Exception e){status.Text="读取失败";Error(e);}finally{busy=false;}}
-              void Reload(string person,Category ignored){busy=true;location.Text="数据目录    "+db.Root;search.Clear();busy=false;RefreshList(person);}
+              void Reload(string person,Category ignored){ReadFlags();busy=true;location.Text="数据目录    "+db.Root;search.Clear();busy=false;RefreshList(person);}
               void Pin(Category g){Change(()=>{g.Pinned=!g.Pinned;db.SaveSettings();},Current,null);}
               static void Open(string path){if(!Directory.Exists(path))throw new IOException("文件夹不存在");System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");}
               void Switch(){if(!FlushNote())return;string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;ResetNotes();Reload(null,null);int skipped=db.CleanDefaults();if(skipped>0)status.Text="部分旧文件无法清理";if(notesRoot==null)SelectNotes();}
@@ -704,10 +748,18 @@ jobs:
                       if(app.progress.Text!=""||app.nextStep.Text!=""||!File.Exists(Path.Combine(notes,"137 张三.txt")))return 45;
                       app.progress.Text="待联系";app.nextStep.Text="周五回访";app.list.SelectedIndex=0;
                       if(app.nextStep.Text!="明天补发资料"||app.progress.Text!="已打电话")return 46;
+                      if(app.PersonState("137 张三")!=0)return 50;
+                      foreach(int k in new int[]{1,3,0,2}){
+                          using(var menu=app.PersonMenu("137 张三")){if(menu.Items.Count!=4||menu.Items[k].BackColor!=colors46[k])return 51;menu.Items[k].PerformClick();}
+                          app.ReadFlags();if(app.PersonState("137 张三")!=k||app.PersonState("136 李四")!=0)return 52;
+                      }
+                      app.search.Text="136";app.SetPersonState("136 李四",3);app.search.Clear();app.list.SelectedIndex=0;
+                      if(app.PersonState("137 张三")!=2||app.PersonState("136 李四")!=3)return 53;
                       app.ChangeName("137 张三","137 张小三");app.Reload("137 张小三",null);
                       if(app.progress.Text!="已打电话"||File.Exists(Path.Combine(notes,"137 张三.txt")))return 47;
+                      if(app.PersonState("137 张小三")!=2||File.Exists(app.FlagFile("137 张三")))return 54;
                   }
-                  using(var app=new Register(new Store(testRoot))){app.notesRoot=notes;app.LoadNote();if(app.nextStep.Text!="明天补发资料")return 48;app.list.SelectedIndex=1;if(app.nextStep.Text!="周五回访")return 49;}
+                  using(var app=new Register(new Store(testRoot))){app.notesRoot=notes;app.ReadFlags();if(app.PersonState("137 张小三")!=2||app.PersonState("136 李四")!=3)return 55;app.LoadNote();if(app.nextStep.Text!="明天补发资料")return 48;app.list.SelectedIndex=1;if(app.nextStep.Text!="周五回访")return 49;}
                   Directory.Delete(dir,true);return 0;
               }
               [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
@@ -730,6 +782,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v4.5-Windows-x64
+          name: Zhihui-v4.6-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
