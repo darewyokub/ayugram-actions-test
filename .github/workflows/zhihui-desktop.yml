@@ -659,7 +659,11 @@ jobs:
                   banner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,555));banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));banner.RowStyles.Add(new RowStyle(SizeType.Percent,100));
                   banner.Controls.Add(Stack(new[]{44,0},top,location),0,0);banner.Controls.Add(NoteBox(),1,0);
                   Controls.Add(Stack(new[]{68,0},banner,layout));
-                  var peopleBox=Stack(new[]{49,26,36,0},Bar(Btn("＋ 人员",AddPerson),Btn("改名",RenamePerson),Btn("移除",RemovePerson)),new Label{Text="搜索编号或姓名",TextAlign=ContentAlignment.MiddleCenter},search,list);
+                  var searchBar=new TableLayoutPanel{ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+                  searchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));searchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,98));
+                  var all=Btn("全局搜索",GlobalSearch);all.Dock=DockStyle.Fill;all.AutoSize=false;all.Padding=Padding.Empty;all.Margin=new Padding(1);search.Dock=DockStyle.Fill;
+                  searchBar.Controls.Add(search,0,0);searchBar.Controls.Add(all,1,0);
+                  var peopleBox=Stack(new[]{49,26,36,0},Bar(Btn("＋ 人员",AddPerson),Btn("改名",RenamePerson),Btn("移除",RemovePerson)),new Label{Text="筛选编号或姓名    ·    Ctrl+F 全局搜索",TextAlign=ContentAlignment.MiddleCenter},searchBar,list);
                   layout.Controls.Add(peopleBox,0,0);
                   title.Width=218;title.Height=34;title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=true;title.UseMnemonic=false;
                   var actions=Bar(Btn("添加行",AddGroup),Btn("管理行",()=>Manage(true)),Btn("＋ 添加列",AddColumn),Btn("管理列",()=>Manage(false)),Btn("表格字体",CellFontOptions),Btn("只读预览",PickPreview),Btn("人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));}));
@@ -795,6 +799,72 @@ jobs:
                   }
               }
               static string Letter(int col){string s="";for(int n=col+1;n>0;n=(n-1)/26)s=(char)('A'+(n-1)%26)+s;return s;}
+              sealed class Hit {public string Name,Section,Value;public int Row,Col;}
+              sealed class Matches {public List<Hit> Items=new List<Hit>();public int Skipped;}
+              Matches Scan(string term,CancellationToken cancel){
+                  var hits=new Matches();var rows=OrderedRows();
+                  foreach(string p in db.People){
+                      cancel.ThrowIfCancellationRequested();
+                      Action<int,int,string,string> add=(r,c,where,value)=>{
+                          if(String.IsNullOrEmpty(value))return;
+                          int pos=value.IndexOf(term,StringComparison.OrdinalIgnoreCase);
+                          if(pos<0&&r==-1)pos=value.Replace(" ","").IndexOf(term.Replace(" ",""),StringComparison.OrdinalIgnoreCase);
+                          if(pos<0)return;int start=Math.Max(0,pos-40);
+                          hits.Items.Add(new Hit{Name=p,Section=where,Row=r,Col=c,Value=(start>0?"…":"")+value.Substring(start,Math.Min(220,value.Length-start)).Replace("\r","").Replace("\n"," / ")});
+                      };
+                      add(-1,0,"人员",p);add(-1,0,"名单状态",(Urgent(p)?"加急 · ":"")+personLabels[PersonState(p)]);
+                      if(notesRoot!=null)try{string f=NoteFile(p);if(File.Exists(f))foreach(var line in File.ReadAllLines(f,Store.UTF)){
+                          if(line.StartsWith("处理进度："))add(-2,0,"处理进度",line.Substring(5));
+                          if(line.StartsWith("下一步："))add(-3,0,"下一步",line.Substring(4));
+                      }}catch(Exception){hits.Skipped++;}
+                      for(int r=0;r<rows.Count;r++){
+                          string row=rows[r].Name,path=db.PathOf(p,row,"");add(r,0,"行名",row);
+                          for(int c=0;c<=Group.Columns.Count;c++){
+                              cancel.ThrowIfCancellationRequested();string id=c==0?null:Group.Columns[c-1];string title=c==0?row:row+" / "+(Group.LabelFor(id)==""?"第 "+c+" 列":Group.LabelFor(id));
+                              try{
+                                  if(c>0){string f=db.DataFile(path,id);if(File.Exists(f))add(r,c,title,File.ReadAllText(f,Store.UTF));if(r==0)add(r,c,"列名",Group.LabelFor(id));}
+                                  string state=c==0?Path.Combine(Path.GetDirectoryName(path),"标记-分类.txt"):db.StatePath(path,id);
+                                  if(File.Exists(state))add(r,c,title+" · 标记",File.ReadAllText(state,Store.UTF));
+                                  string folder=c==0?Path.Combine(Path.GetDirectoryName(path),"附件","分类"):db.AttachmentPath(path,id);
+                                  if(Directory.Exists(folder))foreach(string file in Directory.EnumerateFiles(folder).Where(Allowed))add(r,c,title+" · 附件",Path.GetFileName(file));
+                              }catch(Exception){hits.Skipped++;}
+                          }
+                      }
+                  }return hits;
+              }
+              void Jump(Hit hit){
+                  busy=true;search.Clear();busy=false;RefreshList(hit.Name);
+                  if(Current!=hit.Name)return;
+                  if(hit.Row>=0&&hit.Row<grid.Rows.Count){grid.CurrentCell=grid[hit.Col,hit.Row];grid.Focus();}
+                  else if(hit.Row==-2)progress.Focus();else if(hit.Row==-3)nextStep.Focus();else list.Focus();
+                  status.Text=hit.Name+"   ·   "+hit.Section+"   ·   "+hit.Value;
+              }
+              protected override bool ProcessCmdKey(ref Message msg,Keys key){
+                  if(key==(Keys.Control|Keys.F)){try{GlobalSearch();}catch(Exception ex){Error(ex);}return true;}return base.ProcessCmdKey(ref msg,key);
+              }
+              void GlobalSearch(){
+                  if(!grid.EndEdit()||!FlushNote())return;
+                  using(var d=new Form{Text="全局搜索",Font=Font,Size=new Size(880,560),MinimumSize=new Size(650,350),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(10)}){
+                      var term=new TextBox{Width=390,Text=search.Text};var hint=new Label{Text="搜索当前数据目录下所有人员、表格内容、进度及附件名。双击或按回车定位。",TextAlign=ContentAlignment.MiddleLeft};
+                      var table=new ListView{View=View.Details,FullRowSelect=true,GridLines=true,MultiSelect=false,HideSelection=false,VirtualMode=true};
+                      table.Columns.Add("人员",150);table.Columns.Add("位置",195);table.Columns.Add("匹配内容",470);
+                      var matches=new Matches();Hit selected=null;CancellationTokenSource stop=null;
+                      table.RetrieveVirtualItem+=delegate(object sender,RetrieveVirtualItemEventArgs e){var h=matches.Items[e.ItemIndex];e.Item=new ListViewItem(new[]{h.Name,h.Section,h.Value});};
+                      table.ItemActivate+=delegate{if(table.SelectedIndices.Count==0)return;selected=matches.Items[table.SelectedIndices[0]];d.Close();};
+                      var go=Btn("搜索",delegate{});go.Click+=async delegate{
+                          if(stop!=null){stop.Cancel();return;}string q=term.Text.Trim();if(q==""){term.Focus();return;}
+                          table.VirtualListSize=0;term.Enabled=false;go.Text="停止";hint.Text="正在搜索全部人员…";stop=new CancellationTokenSource();var token=stop.Token;
+                          try{matches=await System.Threading.Tasks.Task.Run(()=>Scan(q,token),token);table.VirtualListSize=matches.Items.Count;
+                              hint.Text="找到 "+matches.Items.Count+" 条结果，双击或按回车定位。"+(matches.Skipped>0?"读取失败 "+matches.Skipped+" 处":"");
+                              if(matches.Items.Count>0){table.Focus();table.Items[0].Selected=true;table.Items[0].Focused=true;}
+                          }catch(OperationCanceledException){hint.Text="搜索已停止";}catch(Exception ex){Error(ex);}
+                          finally{stop.Dispose();stop=null;term.Enabled=true;go.Text="搜索";if(selected!=null)d.Close();}
+                      };
+                      d.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(stop!=null){e.Cancel=true;stop.Cancel();}};
+                      d.Controls.Add(Stack(new[]{48,0,36},Bar(term,go,Btn("关闭",()=>d.Close())),table,hint));d.AcceptButton=go;
+                      table.Enter+=delegate{d.AcceptButton=null;};term.Enter+=delegate{d.AcceptButton=go;};d.ShowDialog(this);if(selected!=null)Jump(selected);
+                  }
+              }
               void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter="Excel 和 PDF|*.xlsx;*.pdf|Excel 工作簿|*.xlsx|PDF 文档|*.pdf"})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
               void Preview(string file){
                   string ext=Path.GetExtension(file).ToLowerInvariant();if(ext!=".pdf"&&ext!=".xlsx")throw new IOException("请选择 XLSX 或 PDF 文件。");
@@ -1089,6 +1159,12 @@ jobs:
                           checkFont.Checked=false;if(choice.Enabled||grid.Rows[1].Cells[0].InheritedStyle.Font.SizeInPoints!=10||grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints!=16)return 91;
                           app.SetFontSize(1,0);app.SetFontSize(2,0);if(grid.ColumnHeadersHeight!=beforeHeader||grid.Rows[1].Height!=beforeHeight||grid.Columns[1].Width!=beforeWidth)throw new IOException(String.Format("Test 92 header {0}->{1}, height {2}->{3}, width {4}->{5}, font {6}, text {7}",beforeHeader,grid.ColumnHeadersHeight,beforeHeight,grid.Rows[1].Height,beforeWidth,grid.Columns[1].Width,grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints,grid.Rows[1].Cells[1].Value));
                       }
+                      var phoneResult=app.Scan("13800000005",CancellationToken.None).Items.Single();
+                      if(phoneResult.Name!="137 张小三"||phoneResult.Row!=1||phoneResult.Col!=1)return 103;
+                      if(app.Scan("示例",CancellationToken.None).Items.Count!=2||!app.Scan("手机号",CancellationToken.None).Items.Any(h=>h.Section=="列名"))return 104;
+                      app.search.Text="136";app.Jump(phoneResult);if(app.Current!=phoneResult.Name||app.grid.CurrentCell!=app.grid[1,1])return 105;
+                      for(int j=0;j<12;j++){app.list.SelectedIndex=j%2;app.list.Update();grid.CurrentCell=grid[j%3,j%2];grid.Update();if(app.list.SelectedIndices.Count!=1||grid.SelectedCells.Count!=1)return 106;}
+                      app.Jump(phoneResult);if((string)grid.CurrentCell.Value!=numbers)return 107;
                       app.Close();
                   }
                   using(var app=new Register(new Store(dir))){app.list.SelectedItem="137 张小三";var row=app.grid.Rows[1];if((string)row.Cells[1].Value!=numbers||row.Height<5*app.grid.Font.Height+24||((Entry)row.Cells[1].Tag).Files.Length!=2)return 26;}
@@ -1128,6 +1204,7 @@ jobs:
                       if(app.progress.Text!=""||app.nextStep.Text!=""||!File.Exists(Path.Combine(notes,"137 张三.txt")))return 45;
                       app.progress.Text="待联系";app.nextStep.Text="周五回访";app.list.SelectedItem="137 张三";
                       if(app.nextStep.Text!="明天补发资料"||app.progress.Text!="已打电话")return 46;
+                      if(!app.Scan("补发资料",CancellationToken.None).Items.Any(h=>h.Row==-3&&h.Name=="137 张三"))return 108;
                       if(app.PersonState("137 张三")!=0)return 50;
                       foreach(int k in new int[]{1,3,0,2}){
                           using(var menu=app.PersonMenu("137 张三")){if(menu.Items.Count!=6||menu.Items[k].BackColor!=personColors[k])return 51;menu.Items[k].PerformClick();}
@@ -1222,7 +1299,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Verify read-only XLSX and PDF previews and portable settings
+      - name: Test search navigation, selection, read-only Excel and PDF, and portable settings
         shell: pwsh
         run: |
           if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
@@ -1235,10 +1312,6 @@ jobs:
           $rt = Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\*\System.Runtime.WindowsRuntime.dll" | Select-Object -First 1
           if (!$sdk -or !$rt) { throw 'Windows SDK or WinRT support not installed' }
           & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll "/r:$($union.FullName)" "/r:$($sdk.FullName)" "/r:$($foundation.FullName)" "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
-          if ($LASTEXITCODE) {
-              $win = Get-ChildItem "$env:WINDIR\System32\WinMetadata\Windows.*.winmd" | ForEach-Object { "/r:$($_.FullName)" }
-              & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll @win "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
-          }
           if ($LASTEXITCODE) { throw 'Compilation failed' }
           $p = Start-Process .\Zhihui.exe -ArgumentList '--test' -PassThru -Wait
           if (Test-Path test-error.txt) { Get-Content test-error.txt }
