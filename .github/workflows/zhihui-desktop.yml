@@ -349,6 +349,61 @@ jobs:
           }
           class Register: Form {
               bool fitting;
+              const string fontPrefs=@"HKEY_CURRENT_USER\Software\ZhihuiDesktop\Fonts";
+              readonly string[] fontKeys={"RowLabel","ColumnLabel","CellText"};
+              readonly int[] sizes={0,0,0};
+              readonly Dictionary<int,Font> fontCache=new Dictionary<int,Font>();
+              Font GridFont(int slot){
+                  int size=sizes[slot];if(size==0||size==10)return Font;
+                  Font cached;if(!fontCache.TryGetValue(size,out cached)){cached=new Font(Font.FontFamily,size,FontStyle.Regular,GraphicsUnit.Point);fontCache.Add(size,cached);}return cached;
+              }
+              void InitFonts(){
+                  Disposed+=delegate{foreach(var f in fontCache.Values)f.Dispose();};
+                  if(testing)return;
+                  try{for(int i=0;i<3;i++){
+                      object saved=Microsoft.Win32.Registry.GetValue(fontPrefs,fontKeys[i],0);
+                      if(saved is int&&(int)saved>=8&&(int)saved<=32)sizes[i]=(int)saved;
+                  }}catch(Exception ex){Error(ex);}
+              }
+              void ApplyFonts(){
+                  bool old=busy;busy=true;
+                  try{
+                      grid.DefaultCellStyle.Font=GridFont(2);
+                      if(grid.Columns.Count>0)grid.Columns[0].DefaultCellStyle.Font=GridFont(0);
+                      grid.ColumnHeadersDefaultCellStyle.Font=GridFont(1);
+                      int manual;int header=Group.Widths.TryGetValue("header",out manual)?Math.Max(12,manual):32;
+                      grid.ColumnHeadersHeight=Math.Max(header,GridFont(1).Height+10);
+                      foreach(DataGridViewRow row in grid.Rows)FitRow(row);
+                      grid.Invalidate();
+                  }finally{busy=old;}
+              }
+              void SetFontSize(int slot,int size){
+                  if(size!=0&&(size<8||size>32))throw new ArgumentOutOfRangeException("size");
+                  if(!testing)Microsoft.Win32.Registry.SetValue(fontPrefs,fontKeys[slot],size,Microsoft.Win32.RegistryValueKind.DWord);
+                  sizes[slot]=size;ApplyFonts();
+              }
+              Control FontOptions(int slot){
+                  var toggle=new CheckBox{Text=new[]{"自定义行名字号","自定义列名字号","自定义单元格字号"}[slot],AutoSize=true,Checked=sizes[slot]!=0,Margin=new Padding(5,8,8,0)};
+                  var picker=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=86,Enabled=toggle.Checked,MaxDropDownItems=10};
+                  for(int i=8;i<=32;i++)picker.Items.Add(i+" 磅");
+                  picker.SelectedIndex=(toggle.Checked?sizes[slot]:10)-8;
+                  bool updating=false;
+                  EventHandler update=delegate{
+                      if(updating)return;updating=true;
+                      try{picker.Enabled=toggle.Checked;SetFontSize(slot,toggle.Checked?picker.SelectedIndex+8:0);}
+                      catch(Exception ex){toggle.Checked=picker.Enabled=sizes[slot]!=0;picker.SelectedIndex=(toggle.Checked?sizes[slot]:10)-8;Error(ex);}
+                      finally{updating=false;}
+                  };
+                  toggle.CheckedChanged+=update;picker.SelectedIndexChanged+=update;
+                  return Bar(toggle,picker,new Label{Text="关闭恢复 10 磅",AutoSize=true,Margin=new Padding(8,9,0,0),ForeColor=Color.DimGray});
+              }
+              void CellFontOptions(){
+                  if(!grid.EndEdit())return;
+                  using(var d=new Form{Text="表格字体",Font=Font,ClientSize=new Size(460,160),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,Padding=new Padding(12)}){
+                      var close=Btn("完成",()=>d.Close());d.CancelButton=close;
+                      d.Controls.Add(Stack(new[]{40,48,0},new Label{Text="只调整单元格内容和输入文字，设置自动保存。",TextAlign=ContentAlignment.MiddleLeft},FontOptions(2),Bar(close)));d.ShowDialog(this);
+                  }
+              }
               void FitRow(DataGridViewRow row){
                   if(fitting||row==null||row.Index<0||row.Tag==null)return;
                   fitting=true;
@@ -358,7 +413,7 @@ jobs:
                           string value=Convert.ToString(c.Value);
                           var box=grid.EditingControl as TextBox;if(c==grid.CurrentCell&&grid.IsCurrentCellInEditMode&&box!=null)value=box.Text;
                           int height=0;foreach(string part in PhoneGrid.Lines(value).Split(new[]{"\r\n"},StringSplitOptions.None)){
-                              height+=TextRenderer.MeasureText(part.Length==0?"0":part,grid.Font,new Size(Math.Max(10,c.OwningColumn.Width-8),Int32.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
+                              height+=TextRenderer.MeasureText(part.Length==0?"0":part,c.InheritedStyle.Font,new Size(Math.Max(10,c.OwningColumn.Width-8),Int32.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
                               if(height>65000)break;
                           }
                           wanted=Math.Max(wanted,height+10+c.Style.Padding.Vertical);
@@ -536,7 +591,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  4.11    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+                  Text="知会  5.0    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -553,7 +608,7 @@ jobs:
                   var peopleBox=Stack(new[]{49,26,36,0},Bar(Btn("＋ 人员",AddPerson),Btn("改名",RenamePerson),Btn("移除",RemovePerson)),new Label{Text="搜索编号或姓名",TextAlign=ContentAlignment.MiddleCenter},search,list);
                   layout.Controls.Add(peopleBox,0,0);
                   title.Width=218;title.Height=34;title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=true;title.UseMnemonic=false;
-                  var actions=Bar(Btn("添加行",AddGroup),Btn("管理行",()=>Manage(true)),Btn("＋ 添加列",AddColumn),Btn("管理列",()=>Manage(false)),Btn("人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));}));
+                  var actions=Bar(Btn("添加行",AddGroup),Btn("管理行",()=>Manage(true)),Btn("＋ 添加列",AddColumn),Btn("管理列",()=>Manage(false)),Btn("表格字体",CellFontOptions),Btn("人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));}));
                   actions.Margin=new Padding(0);
                   status.ForeColor=Color.Teal;status.AutoEllipsis=true;status.UseMnemonic=false;
                   layout.Controls.Add(Stack(new[]{46,0,26},actions,grid,status),1,0);
@@ -658,7 +713,7 @@ jobs:
                   grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="",Width=150,ReadOnly=true,Frozen=true});
                   foreach(string key in Group.Columns)grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=Group.LabelFor(key),Width=165,ToolTipText="双击设置列名"});
           
-                  int d;grid.ColumnHeadersHeight=Group.Widths.TryGetValue("header",out d)?Math.Max(12,d):32;
+                  int d;ApplyFonts();
                   foreach(DataGridViewColumn c in grid.Columns){c.SortMode=DataGridViewColumnSortMode.NotSortable;if(Group.Widths.TryGetValue(c.Index.ToString(),out d))c.Width=d;}
                   if(Current==null)return;
                   foreach(var g in db.Groups.OrderByDescending(x=>x.Pinned)){
@@ -723,7 +778,7 @@ jobs:
                       items.SelectedIndexChanged+=delegate{enable();};items.DoubleClick+=delegate{edit.PerformClick();};
                       items.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.F2){e.SuppressKeyPress=true;edit.PerformClick();}};
                       var hint=new Label{Text=rows?"双击可重命名。固定行和普通行分别排序，修改自动保存。":"列表从上到下对应表格从左到右。双击可重命名，修改自动保存。",TextAlign=ContentAlignment.MiddleLeft};
-                      d.Controls.Add(Stack(new[]{55,0,58},hint,items,Bar(edit,up,down,del,close)));d.CancelButton=close;sync(start);enable();d.ShowDialog(this);
+                      d.Controls.Add(Stack(new[]{48,48,0,58},hint,FontOptions(rows?0:1),items,Bar(edit,up,down,del,close)));d.CancelButton=close;sync(start);enable();d.ShowDialog(this);
                       int sel=items.SelectedIndex;if(sel>=0&&grid.Rows.Count>0){int r=rows?sel:Math.Max(0,grid.CurrentCell==null?0:grid.CurrentCell.RowIndex);int c=rows?0:sel+1;if(r<grid.Rows.Count&&c<grid.Columns.Count)grid.CurrentCell=grid.Rows[r].Cells[c];}
                   }
               }
@@ -803,6 +858,19 @@ jobs:
                       box.Text="013800000001";box.Select(box.TextLength,0);if(!grid.InsertBreak())return 23;
                       box.SelectedText=numbers.Substring(numbers.IndexOf('\n')+1);if(box.Lines.Length!=5||!grid.EndEdit())return 24;
                       if(grid.Rows[1].Height<5*grid.Font.Height+24||grid.Rows[0].Height>=grid.Rows[1].Height)return 25;
+                      int beforeHeight=grid.Rows[1].Height;int beforeHeader=grid.ColumnHeadersHeight;
+                      using(var control=app.FontOptions(0)){
+                          var checkFont=(CheckBox)control.Controls[0];var choice=(ComboBox)control.Controls[1];
+                          if(choice.Enabled||checkFont.Checked)return 85;
+                          checkFont.Checked=true;choice.SelectedIndex=18-8;
+                          if(grid.Rows[0].Cells[0].InheritedStyle.Font.SizeInPoints!=18||grid.Rows[0].Cells[1].InheritedStyle.Font.SizeInPoints!=10||grid.ColumnHeadersDefaultCellStyle.Font.SizeInPoints!=10)return 86;
+                          app.SetFontSize(1,24);if(grid.ColumnHeadersHeight<=beforeHeader||grid.Columns[1].HeaderCell.InheritedStyle.Font.SizeInPoints!=24)return 87;
+                          app.SetFontSize(2,16);if(grid.Rows[1].Height<=beforeHeight||app.list.Font.SizeInPoints!=10||app.progress.Font.SizeInPoints!=10)return 88;
+                          grid.CurrentCell=grid.Rows[1].Cells[1];if(!grid.BeginEdit(false)||grid.EditingControl.Font.SizeInPoints!=16||!grid.EndEdit())return 89;
+                          app.ShowRows();if(grid.Rows[1].Cells[0].InheritedStyle.Font.SizeInPoints!=18||grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints!=16||grid.Columns[2].HeaderCell.InheritedStyle.Font.SizeInPoints!=24)return 90;
+                          checkFont.Checked=false;if(choice.Enabled||grid.Rows[1].Cells[0].InheritedStyle.Font.SizeInPoints!=10||grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints!=16)return 91;
+                          app.SetFontSize(1,0);app.SetFontSize(2,0);if(grid.ColumnHeadersHeight!=beforeHeader||grid.Rows[1].Height!=beforeHeight||grid.Columns[1].Width!=222)return 92;
+                      }
                       app.Close();
                   }
                   using(var app=new Register(new Store(dir))){app.list.SelectedItem="137 张小三";var row=app.grid.Rows[1];if((string)row.Cells[1].Value!=numbers||row.Height<5*app.grid.Font.Height+24||((Entry)row.Cells[1].Tag).Files.Length!=2)return 26;}
@@ -910,7 +978,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Compile and test editing, recovery, file conflicts and restart
+      - name: Compile and verify independent fonts, multiline editing and data recovery
         shell: pwsh
         run: |
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll Zhihui.cs
@@ -921,6 +989,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v4.11-Windows-x64
+          name: Zhihui-v5.0-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
