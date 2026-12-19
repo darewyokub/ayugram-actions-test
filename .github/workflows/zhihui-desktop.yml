@@ -645,7 +645,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  6.1 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
+                  Text="知会  6.2 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -689,7 +689,12 @@ jobs:
                       else if(edge(e.X,e.Y)>=0)grid.Cursor=Cursors.HSplit;else if(grid.Cursor==Cursors.HSplit)grid.Cursor=Cursors.Default;};
                   grid.MouseUp+=delegate{if(drag>=0){drag=-1;grid.Capture=false;grid.Cursor=Cursors.Default;}};
                           grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
-                  grid.EditingControlShowing+=delegate(object sender,DataGridViewEditingControlShowingEventArgs e){var box=e.Control as TextBox;if(box!=null){box.BackColor=Color.White;box.ForeColor=Color.Black;box.Multiline=true;box.AcceptsReturn=false;box.WordWrap=true;box.TextAlign=HorizontalAlignment.Center;box.TextChanged-=EditingTextChanged;box.TextChanged+=EditingTextChanged;}};
+                  Disposed+=delegate{editMenu.Dispose();};
+                  editMenu.Opening+=delegate(object sender,System.ComponentModel.CancelEventArgs e){
+                      var active=grid.CurrentCell;e.Cancel=active==null||!(active.Tag is Entry)||!grid.IsCurrentCellInEditMode;
+                      if(!e.Cancel)PopulateCellMenu(editMenu,active);
+                  };
+                  grid.EditingControlShowing+=delegate(object sender,DataGridViewEditingControlShowingEventArgs e){var box=e.Control as TextBox;if(box!=null){box.ContextMenuStrip=editMenu;grid.EditingPanel.ContextMenuStrip=editMenu;box.BackColor=Color.White;box.ForeColor=Color.Black;box.Multiline=true;box.AcceptsReturn=false;box.WordWrap=true;box.TextAlign=HorizontalAlignment.Center;box.TextChanged-=EditingTextChanged;box.TextChanged+=EditingTextChanged;}};
                   grid.CellBeginEdit+=delegate{grid.EditingPanel.BackColor=Color.White;};
                   grid.CellEndEdit+=delegate(object sender,DataGridViewCellEventArgs e){
                       if(busy||e.RowIndex<0||e.RowIndex>=grid.Rows.Count||e.ColumnIndex<1)return;
@@ -713,11 +718,11 @@ jobs:
                   grid.CellDoubleClick+=delegate(object sender,DataGridViewCellEventArgs e){if(e.ColumnIndex==0&&e.RowIndex>=0&&((Entry)grid.Rows[e.RowIndex].Cells[0].Tag).Files.Length==0)BeginInvoke(new Action(delegate{try{EditRow();}catch(Exception ex){Error(ex);}}));};
                   grid.CellMouseDown+=delegate(object sender,DataGridViewCellMouseEventArgs e){
                       if(e.Button!=MouseButtons.Right||e.RowIndex<0||e.ColumnIndex<0||!grid.EndEdit())return;
-                      var cell=grid.Rows[e.RowIndex].Cells[e.ColumnIndex];grid.CurrentCell=cell;var menu=new ContextMenuStrip();
-                      menu.Items.Add("导入文件…",null,delegate{try{ImportFiles(cell);}catch(Exception ex){Error(ex);}});
-                      var data=(Entry)cell.Tag;if(data.Files.Length>0){menu.Items.Add("打开附件",null,delegate{OpenFiles(data);});menu.Items.Add("打开附件文件夹",null,delegate{try{Open(data.Dir);}catch(Exception ex){Error(ex);}});}menu.Items.Add(new ToolStripSeparator());
-                      for(int i=0;i<3;i++){int index=i;var item=menu.Items.Add(Record.States[i],null,delegate{try{SetState(cell,index);}catch(Exception ex){Error(ex);}});item.BackColor=Record.Colors[i];}
-                      if(e.ColumnIndex==0){var g=(Category)cell.OwningRow.Tag;menu.Items.Add(new ToolStripSeparator());menu.Items.Add("编辑行名…",null,delegate{try{EditRow();}catch(Exception ex){Error(ex);}});menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{try{Pin(g);}catch(Exception ex){Error(ex);}});}
+                      var cell=grid.Rows[e.RowIndex].Cells[e.ColumnIndex];grid.CurrentCell=cell;var menu=new ContextMenuStrip();PopulateCellMenu(menu,cell);
+          
+          
+          
+          
                       DisposeWhenClosed(menu);menu.Show(System.Windows.Forms.Cursor.Position);
                   };
                   grid.CellValidating+=delegate(object sender,DataGridViewCellValidatingEventArgs e){if(busy||e.RowIndex<0||e.ColumnIndex<1)return;try{WriteCell(grid.Rows[e.RowIndex].Cells[e.ColumnIndex],Convert.ToString(e.FormattedValue));}catch(Exception ex){e.Cancel=true;Error(ex);}};
@@ -725,6 +730,22 @@ jobs:
                   Reload(null);
                   Shown+=delegate{if(!testing&&notesRoot==null)try{SelectNotes();}catch(Exception ex){Error(ex);}};
                   int skipped=db.CleanDefaults();if(skipped>0)status.Text="有 "+skipped+" 个旧文件暂时无法检查或清理。";
+              }
+              readonly ContextMenuStrip editMenu=new ContextMenuStrip();
+              void PopulateCellMenu(ContextMenuStrip menu,DataGridViewCell cell){
+                  while(menu.Items.Count>0)menu.Items[0].Dispose();
+                  Action<Action> run=action=>{
+                      try{if(cell.DataGridView!=grid||grid.CurrentCell!=cell)return;
+                          if(grid.IsCurrentCellInEditMode&&!grid.EndEdit())return;
+                          if(grid.CurrentCell==cell)action();
+                      }catch(Exception ex){Error(ex);}
+                  };
+                  menu.Items.Add("导入文件…",null,delegate{run(()=>ImportFiles(cell));});
+                  var data=(Entry)cell.Tag;
+                  if(data.Files.Length>0){menu.Items.Add("打开附件",null,delegate{run(()=>OpenFiles(data));});menu.Items.Add("打开附件文件夹",null,delegate{run(()=>Open(data.Dir));});}
+                  menu.Items.Add(new ToolStripSeparator());
+                  for(int i=0;i<3;i++){int index=i;var item=menu.Items.Add(Record.States[i],null,delegate{run(()=>SetState(cell,index));});item.BackColor=Record.Colors[i];}
+                  if(cell.ColumnIndex==0){var g=(Category)cell.OwningRow.Tag;menu.Items.Add(new ToolStripSeparator());menu.Items.Add("编辑行名…",null,delegate{run(EditRow);});menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{run(()=>Pin(g));});}
               }
               class Entry {public string File,Text,StateFile,Raw; public string Dir;public string[] Files=new string[0];}
               static readonly string[] Formats=".jpg .jpeg .jfif .png .bmp .gif .webp .tif .tiff .heic .avif .pdf .txt .csv .docx .xlsx .pptx .doc .xls .ppt .odt .ods .odp .mp3 .wav .mp4 .mov .m4a .zip .7z .rar".Split(' ');
@@ -784,7 +805,46 @@ jobs:
                       }
                       return raw;
                   }
+                  readonly string csv;
+                  public Workbook(FileStream input){
+                      if(input.Length>48*1024*1024)throw new IOException("CSV 超过 48 MB，无法预览。");
+                      try{using(var r=new StreamReader(input,new UTF8Encoding(false,true),true,4096,true))csv=r.ReadToEnd();}
+                      catch(DecoderFallbackException){input.Position=0;using(var r=new StreamReader(input,Encoding.GetEncoding(54936),false,4096,true))csv=r.ReadToEnd();}
+                      Names.Add("CSV · 只读");
+                  }
+                  static char Separator(string s){
+                      int[] counts=new int[3];string choices=",\t;";bool inside=false;int lines=0;
+                      for(int i=0;i<s.Length&&lines<12;i++){
+                          char ch=s[i];if(ch=='"'){inside=!inside;continue;}if(inside)continue;
+                          if(ch=='\n')lines++;int k=choices.IndexOf(ch);if(k>=0)counts[k]++;
+                      }
+                      return choices[Array.IndexOf(counts,counts.Max())];
+                  }
+                  Dictionary<long,string> CsvCells(out int rows,out int cols){
+                      var cells=new Dictionary<long,string>();rows=cols=0;int col=0,i=0;
+                      char sep=Separator(csv);if(csv.Length>=5&&csv.StartsWith("sep=",StringComparison.OrdinalIgnoreCase)&&(csv.Length==5||csv[5]=='\r'||csv[5]=='\n')){
+                          sep=csv[4];i=5;if(i<csv.Length&&csv[i]=='\r')i++;if(i<csv.Length&&csv[i]=='\n')i++;
+                      }
+                      var field=new StringBuilder();bool quoted=false,started=false;
+                      for(;i<=csv.Length;i++){
+                          bool end=i==csv.Length;char ch=end?'\0':csv[i];
+                          if(quoted){
+                              if(end)throw new IOException("CSV 第 "+(rows+1)+" 行的引号未闭合。");
+                              if(ch=='"'){if(i+1<csv.Length&&csv[i+1]=='"'){field.Append('"');i++;}else quoted=false;}
+                              else field.Append(ch);continue;
+                          }
+                          if(end&&!started&&col==0)break;
+                          if(!started&&ch=='"'){quoted=true;started=true;continue;}
+                          if(!end&&ch!=sep&&ch!='\r'&&ch!='\n'){field.Append(ch);started=true;continue;}
+                          if(rows>=200000||col>=2048||cells.Count>=500000&&field.Length>0)throw new IOException("CSV 超出预览范围（20 万行、2048 列或 50 万个有效单元格）。");
+                          if(field.Length>0)cells[(long)rows*16384+col]=field.ToString();
+                          field.Clear();started=false;col++;cols=Math.Max(cols,col);
+                          if(end||ch!=sep){rows++;col=0;if(ch=='\r'&&i+1<csv.Length&&csv[i+1]=='\n')i++;}
+                      }
+                      return cells;
+                  }
                   public Dictionary<long,string> ReadSheet(int index,out int rows,out int cols){
+                      if(csv!=null)return CsvCells(out rows,out cols);
                       var data=new Dictionary<long,string>();rows=cols=0;var root=ReadXml(Parts[index]);var ns=root.Name.Namespace;int r=0;
                       foreach(var row in root.Elements(ns+"sheetData").Elements(ns+"row")){
                           r=(int?)row.Attribute("r")??r+1;if(r<1||r>1048576)throw new IOException("工作表行号无效");int col=0;
@@ -865,12 +925,12 @@ jobs:
                       table.Enter+=delegate{d.AcceptButton=null;};term.Enter+=delegate{d.AcceptButton=go;};d.ShowDialog(this);if(selected!=null)Jump(selected);
                   }
               }
-              void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter="Excel 和 PDF|*.xlsx;*.pdf|Excel 工作簿|*.xlsx|PDF 文档|*.pdf"})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
+              void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter="表格和 PDF|*.xlsx;*.csv;*.pdf|CSV 表格|*.csv|Excel 工作簿|*.xlsx|PDF 文档|*.pdf"})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
               void Preview(string file){
-                  string ext=Path.GetExtension(file).ToLowerInvariant();if(ext!=".pdf"&&ext!=".xlsx")throw new IOException("请选择 XLSX 或 PDF 文件。");
+                  string ext=Path.GetExtension(file).ToLowerInvariant();if(ext!=".pdf"&&ext!=".xlsx"&&ext!=".csv")throw new IOException("请选择 XLSX、CSV 或 PDF 文件。");
                   try{using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                   using(var d=new Form{Text="只读预览   ·   "+Path.GetFileName(file),Font=Font,Size=new Size(1100,750),MinimumSize=new Size(670,430),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(8),BackColor=BackColor}){
-                      if(ext==".pdf")ShowPdf(input,d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))ShowBook(new Workbook(zip),d);
+                      if(ext==".pdf")ShowPdf(input,d);else if(ext==".csv")ShowBook(new Workbook(input),d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))ShowBook(new Workbook(zip),d);
                   }}catch(Exception ex){throw new IOException("无法预览，请检查文件是否损坏或有密码保护。\n"+ex.GetBaseException().Message,ex);}
               }
               void ShowBook(Workbook book,Form d){
@@ -893,7 +953,7 @@ jobs:
                       }catch(Exception ex){summary.Text="读取失败";Error(ex);}finally{d.UseWaitCursor=false;}
                   };
                   d.Controls.Add(Stack(new[]{43,60,0},Bar(sheets,summary),detail,view));sheets.SelectedIndex=0;
-                  if(testing){d.Show();Application.DoEvents();if(!view.ReadOnly||Convert.ToString(view[2,2].Value)!="张三")throw new Exception("XLSX preview");sheets.SelectedIndex=1;if(Convert.ToString(view[0,0].Value)!="00137")throw new Exception("sheet switch");d.Close();}else d.ShowDialog(this);
+                  if(testing){d.Show();Application.DoEvents();if(!view.ReadOnly)throw new Exception("Preview writable");if(book.Names.Count==1){if(view.RowCount!=3||view.ColumnCount!=4||Convert.ToString(view[0,1].Value)!="00137"||Convert.ToString(view[1,1].Value)!="张三"||Convert.ToString(view[2,1].Value)!="甲,乙\r\n说\"好\"")throw new Exception("CSV preview");}else{if(Convert.ToString(view[2,2].Value)!="张三")throw new Exception("XLSX preview");sheets.SelectedIndex=1;if(Convert.ToString(view[0,0].Value)!="00137")throw new Exception("sheet switch");}d.Close();}else d.ShowDialog(this);
               }
               static Windows.Data.Pdf.PdfDocument ReadPdf(Windows.Storage.Streams.IRandomAccessStream input){
                   return System.Threading.Tasks.Task.Run(async delegate{return await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(input);}).GetAwaiter().GetResult();
@@ -928,7 +988,7 @@ jobs:
                       try{if(testing){d.Show();Application.DoEvents();if(picture.Image==null||pdf.PageCount!=2)throw new Exception("PDF preview");num.Value=2;zoom.SelectedIndex=3;if(picture.Image==null)throw new Exception("PDF page");}else d.ShowDialog(this);}finally{if(picture.Image!=null)picture.Image.Dispose();}
                   }
               }
-              void Launch(string file){try{if(new[]{".pdf",".xlsx"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)){Preview(file);return;}if(!Allowed(file)||!File.Exists(file))throw new IOException("文件不存在或不支持直接打开");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=Path.GetFullPath(file),UseShellExecute=true,Verb="open"});}catch(Exception e){Error(e);}}
+              void Launch(string file){try{if(new[]{".pdf",".xlsx",".csv"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)){Preview(file);return;}if(!Allowed(file)||!File.Exists(file))throw new IOException("文件不存在或不支持直接打开");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=Path.GetFullPath(file),UseShellExecute=true,Verb="open"});}catch(Exception e){Error(e);}}
               static string CopyToCell(string source,string dir){
                   if(!Allowed(source))throw new IOException("不支持该文件格式："+Path.GetFileName(source));
                   Directory.CreateDirectory(dir);string target=Path.Combine(dir,Path.GetFileName(source));int suffix=2;
@@ -1094,7 +1154,10 @@ jobs:
                   var b=new StringBuilder("%PDF-1.4\n");var offsets=new List<int>();
                   foreach(var obj in new[]{"<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Contents 5 0 R >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents 5 0 R >>","<< /Length 17 >>\nstream\n0 0 100 100 re f\nendstream"}){offsets.Add(b.Length);b.Append(offsets.Count+" 0 obj\n"+obj+"\nendobj\n");}
                   int start=b.Length;b.Append("xref\n0 6\n0000000000 65535 f \n");foreach(int offset in offsets)b.Append(offset.ToString("D10")+" 00000 n \n");b.Append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+start+"\n%%EOF\n");File.WriteAllText(p,b.ToString(),Encoding.ASCII);
-                  using(var app=new Register(new Store(dir))){foreach(var path in new[]{x,p}){
+                  string csvPath=Path.Combine(dir,"中文.csv"),gbPath=Path.Combine(dir,"GBK.CSV");
+                  string contents="编号,姓名,说明,备注\r\n00137,张三,\"甲,乙\r\n说\"\"好\"\"\",\r\n002,李四,,完成\r\n";
+                  File.WriteAllText(csvPath,contents,Store.UTF);File.WriteAllText(gbPath,contents,Encoding.GetEncoding(936));
+                  using(var app=new Register(new Store(dir))){foreach(var path in new[]{x,p,csvPath,gbPath}){
                       byte[] before=File.ReadAllBytes(path);File.SetAttributes(path,FileAttributes.ReadOnly);
                       try{app.Preview(path);if(!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Source modified");}finally{File.SetAttributes(path,FileAttributes.Normal);}
                   }}
@@ -1141,7 +1204,14 @@ jobs:
                       grid.CurrentCell=grid.Rows[1].Cells[1];grid.ClickEdit(grid.CurrentCell,10,9);if(!grid.IsCurrentCellInEditMode)return 21;
                       var box=(TextBox)grid.EditingControl;if(!box.Multiline)return 22;
                       box.Text="013800000001";box.Select(box.TextLength,0);if(!grid.InsertBreak())return 23;
-                      box.SelectedText=numbers.Substring(numbers.IndexOf('\n')+1);if(box.Lines.Length!=5||!grid.EndEdit())return 24;
+                      box.SelectedText=numbers.Substring(numbers.IndexOf('\n')+1);if(box.Lines.Length!=5)return 24;
+                      if(box.ContextMenuStrip!=app.editMenu)return 109;
+                      app.editMenu.Show(box,new Point(4,4));Application.DoEvents();
+                      var options=app.editMenu.Items.Cast<ToolStripItem>().ToList();
+                      if(!options.Any(i=>i.Text=="导入文件…")||Record.States.Any(s=>!options.Any(i=>i.Text==s)))return 110;
+                      options.First(i=>i.Text==Record.States[1]).PerformClick();app.editMenu.Close();
+                      if(grid.IsCurrentCellInEditMode||grid.CurrentCell.Style.BackColor!=Record.Colors[1]||(string)grid.CurrentCell.Value!=numbers)return 111;
+                      app.SetState(grid.CurrentCell,0);
                       if(grid.Rows[1].Height<5*grid.Font.Height+24||grid.Rows[0].Height>=grid.Rows[1].Height)return 25;
                       var savedEntry=(Entry)grid.Rows[1].Cells[1].Tag;
                       if(File.ReadAllText(savedEntry.File,Store.UTF)!=numbers)throw new IOException("Multiline edit not saved before font switch");
@@ -1299,7 +1369,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Test search navigation, selection, read-only Excel and PDF, and portable settings
+      - name: Test CSV, Excel and PDF previews, editor menu, search and portable settings
         shell: pwsh
         run: |
           if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
@@ -1319,6 +1389,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v6.1-Portable-Windows-x64
+          name: Zhihui-v6.2-Portable-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
