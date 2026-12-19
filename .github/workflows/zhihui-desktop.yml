@@ -195,12 +195,20 @@ jobs:
               void RefreshList(string p){busy=true;list.BeginUpdate();list.Items.Clear();foreach(var n in db.People)if(n.Replace(" ","").Contains(search.Text.Trim().Replace(" ","")))list.Items.Add(n);if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));list.EndUpdate();busy=false;ShowRows();}
               void Shade(DataGridViewRow row){var r=(Record)row.Tag;var c=Record.Colors[Array.IndexOf(Record.States,r.State)];row.DefaultCellStyle.BackColor=c;row.Cells[1].Style.SelectionBackColor=c;row.Cells[1].Value=r.State;}
               void ShowRows(){if(busy)return;busy=true;try{
-                  grid.Rows.Clear();status.Text="";title.Text=Current??"请先添加或选择人员";if(Current==null)return;
-                  int[] counts=new int[3];foreach(var a in db.Rows()){
-                      if(Group!=null&&Group.Name!=a[0])continue;
-                      var r=new Record(db.PathOf(Current,a[0],a[1]));if(r.Original==null)throw new IOException("文件缺失，请检查备份："+r.FileName);
+                  grid.Rows.Clear();grid.Columns.Clear();status.Text="";title.Text=Current??"请先添加或选择人员";var g=Group;
+                  if(g==null){status.Text="点击左侧的“＋ 分类”添加分类";return;}
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=g.Name,ReadOnly=true,Width=142,Frozen=true});
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="状态",ReadOnly=true,Width=105});
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="数据",Width=155});
+                  foreach(string key in g.Columns)grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=key,Width=key=="家庭住址"?245:165});
+                  grid.Columns[2].DisplayIndex=grid.Columns.Count-1;grid.Columns[1].DisplayIndex=grid.Columns.Count-1;
+                  foreach(DataGridViewColumn col in grid.Columns)col.SortMode=DataGridViewColumnSortMode.NotSortable;
+                  if(Current==null)return;int[] counts=new int[3];
+                  foreach(string sub in new[]{""}.Concat(g.Children.OrderByDescending(x=>g.FixedRows.Contains(x)))){
+                      var r=new Record(db.PathOf(Current,g.Name,sub));if(r.Original==null)throw new IOException("文件缺失，请检查备份："+r.FileName);
                       int k=Array.IndexOf(Record.States,r.State);counts[k]++;if(filter.SelectedIndex>0&&filter.SelectedIndex!=k+1)continue;
-                      var row=grid.Rows[grid.Rows.Add(a[0],a[1],r.Value,r.State)];row.Tag=r;Shade(row);
+                      var row=grid.Rows[grid.Rows.Add(sub==""?g.Name:(g.FixedRows.Contains(sub)?"★  ":"")+sub,r.State,r.Value)];row.Tag=r;row.Cells[0].Tag=sub;Shade(row);
+                      for(int j=0;j<g.Columns.Count;j++){string text=Category.Field(r.FileName,g.Columns[j]);row.Cells[j+3].Tag=text;row.Cells[j+3].Value=text??"";}
                   }
                   title.Text=Current+"      未处理 "+counts[0]+"    等待中 "+counts[1]+"    已处理 "+counts[2];
                   status.Text=db.Groups.Count==0?"点击“＋ 分类”建立全员共用的分类。":"数据保存在所选目录。复制整个目录即可备份。";
@@ -225,7 +233,9 @@ jobs:
               static string Quote(string s){s=s??"";if(s.TrimStart().Length>0&&"=+-@".Contains(s.TrimStart()[0]))s="'"+s;return "\""+s.Replace("\"","\"\"")+"\"";}
               void Export(){using(var d=new SaveFileDialog{Filter="Excel CSV|*.csv",FileName="知会登记表.csv",InitialDirectory=db.Root}){if(d.ShowDialog()!=DialogResult.OK)return;
                   if(!d.FileName.EndsWith(".csv",StringComparison.OrdinalIgnoreCase))throw new IOException("请选择 CSV 文件");
-                  var b=new StringBuilder("人员,分类,子项,数据,状态\r\n");foreach(var p in db.People)foreach(var a in db.Rows()){var r=new Record(db.PathOf(p,a[0],a[1]));if(r.Original==null)throw new IOException("缺失文件："+r.FileName);b.AppendLine(String.Join(",",new[]{p,a[0],a[1],r.Value,r.State}.Select(Quote)));}File.WriteAllText(d.FileName,b.ToString(),Store.UTF);}}
+                  var cols=db.Groups.SelectMany(x=>x.Columns).Distinct(StringComparer.OrdinalIgnoreCase).ToList();var b=new StringBuilder();
+                  b.AppendLine(String.Join(",",new[]{"人员","分类","子项","数据","状态"}.Concat(cols).Select(Quote)));
+                  foreach(var p in db.People)foreach(var a in db.Rows()){var r=new Record(db.PathOf(p,a[0],a[1]));if(r.Original==null)throw new IOException("缺失文件："+r.FileName);var g=db.Groups.First(x=>x.Name==a[0]);b.AppendLine(String.Join(",",new[]{p,a[0],a[1],r.Value,r.State}.Concat(cols.Select(key=>g.Columns.Contains(key,StringComparer.OrdinalIgnoreCase)?Category.Field(r.FileName,key):"")).Select(Quote)));}File.WriteAllText(d.FileName,b.ToString(),Store.UTF);}}
               static int Test(){string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
                   var db=new Store(dir);db.Add("137 张三");db.AddGroup("家庭联系");db.Add("136 李四");db.AddChild(db.Groups[0],"父亲");db.Add("001 王五");
                   using(var app=new Register(db)){
@@ -262,7 +272,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Compile x64 and verify local storage and verify rename, shared columns and pins
+      - name: Compile x64 and verify local storage and check rename, columns and pinning
         shell: pwsh
         run: |
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll Zhihui.cs
