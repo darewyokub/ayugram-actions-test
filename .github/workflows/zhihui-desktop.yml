@@ -305,21 +305,17 @@ jobs:
           class PhoneGrid:DataGridView {
               public PhoneGrid(){DoubleBuffered=true;EditMode=DataGridViewEditMode.EditOnKeystrokeOrF2;}
               public static Color Accent=Color.FromArgb(0,83,205);
-              protected override void OnCurrentCellChanged(EventArgs e){base.OnCurrentCellChanged(e);Invalidate();}
-              protected override void OnPaint(PaintEventArgs e){
-                  base.OnPaint(e);var cell=CurrentCell;
-                  if(cell==null||cell.RowIndex<0||cell.ColumnIndex<0||!cell.Displayed)return;
-                  var bounds=GetCellDisplayRectangle(cell.ColumnIndex,cell.RowIndex,false);
-                  if(bounds.Width<5||bounds.Height<5)return;
-                  using(var brush=new SolidBrush(Accent)){
-                      e.Graphics.FillRectangle(brush,bounds.Left,ColumnHeadersHeight-3,bounds.Width,3);
-                      e.Graphics.FillRectangle(brush,1,bounds.Top,4,bounds.Height);
-                      e.Graphics.SetClip(GetCellDisplayRectangle(cell.ColumnIndex,cell.RowIndex,true),System.Drawing.Drawing2D.CombineMode.Intersect);
-                      e.Graphics.FillRectangle(brush,bounds.Left,bounds.Top,bounds.Width,3);
-                      e.Graphics.FillRectangle(brush,bounds.Left,bounds.Bottom-3,bounds.Width,3);
-                      e.Graphics.FillRectangle(brush,bounds.Left,bounds.Top,3,bounds.Height);
-                      e.Graphics.FillRectangle(brush,bounds.Right-3,bounds.Top,3,bounds.Height);
-                  }
+              protected override void OnCurrentCellChanged(EventArgs e){base.OnCurrentCellChanged(e);Invalidate(true);}
+              protected override void OnCellEndEdit(DataGridViewCellEventArgs e){base.OnCellEndEdit(e);Invalidate(true);}
+              protected override void OnScroll(ScrollEventArgs e){base.OnScroll(e);Invalidate();}
+              protected override void OnCellPainting(DataGridViewCellPaintingEventArgs e){
+                  base.OnCellPainting(e);
+                  var c=CurrentCell;if(c==null||e.ColumnIndex<0||e.RowIndex<0||c.ColumnIndex!=e.ColumnIndex||c.RowIndex!=e.RowIndex)return;
+                  if(!e.Handled)e.Paint(e.ClipBounds,DataGridViewPaintParts.All & ~DataGridViewPaintParts.Focus);
+                  var b=e.CellBounds;var state=e.Graphics.Save();
+                  try{e.Graphics.IntersectClip(Rectangle.Intersect(b,e.ClipBounds));
+                      if(b.Width>4&&b.Height>4)using(var pen=new Pen(Accent,2))e.Graphics.DrawRectangle(pen,b.Left+1,b.Top+1,b.Width-3,b.Height-3);
+                  }finally{e.Graphics.Restore(state);}e.Handled=true;
               }
               public void ClickEdit(DataGridViewCell cell,int x,int y){
                   if(cell.ReadOnly||cell!=CurrentCell||IsCurrentCellInEditMode)return;
@@ -570,7 +566,7 @@ jobs:
                   using(var ink=new SolidBrush(personColors[PersonState(person)]))e.Graphics.FillRectangle(ink,e.Bounds);
                   Rectangle r=e.Bounds;r.Inflate(-4,0);
                   TextRenderer.DrawText(e.Graphics,DisplayPerson(person),list.Font,r,Color.Black,TextFormatFlags.NoPrefix|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
-                  if(e.Index==list.SelectedIndex)using(var pen=new Pen(PhoneGrid.Accent,2))e.Graphics.DrawRectangle(pen,e.Bounds.Left+1,e.Bounds.Top+1,e.Bounds.Width-2,e.Bounds.Height-2);
+                  if((e.State&DrawItemState.Selected)!=0)using(var pen=new Pen(PhoneGrid.Accent,2))e.Graphics.DrawRectangle(pen,e.Bounds.Left+1,e.Bounds.Top+1,e.Bounds.Width-3,e.Bounds.Height-3);
               }
               string NoteFile(string person){return Path.Combine(notesRoot,person+".txt");}
               bool FlushNote(){
@@ -653,7 +649,7 @@ jobs:
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
-                  list.DrawItem+=DrawPerson;list.MouseDown+=PersonClick;
+                  list.GotFocus+=delegate{list.Invalidate();};list.LostFocus+=delegate{list.Invalidate();};list.DrawItem+=DrawPerson;list.MouseDown+=PersonClick;
                   title.TextAlign=status.TextAlign=ContentAlignment.MiddleCenter;
                   list.IntegralHeight=false;list.HorizontalScrollbar=true;list.BorderStyle=BorderStyle.FixedSingle;
                   location.AutoSize=true;location.Margin=new Padding(10,9,0,0);location.UseMnemonic=false;
@@ -689,7 +685,8 @@ jobs:
                       else if(edge(e.X,e.Y)>=0)grid.Cursor=Cursors.HSplit;else if(grid.Cursor==Cursors.HSplit)grid.Cursor=Cursors.Default;};
                   grid.MouseUp+=delegate{if(drag>=0){drag=-1;grid.Capture=false;grid.Cursor=Cursors.Default;}};
                           grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
-                  grid.EditingControlShowing+=delegate(object sender,DataGridViewEditingControlShowingEventArgs e){var box=e.Control as TextBox;if(box!=null){box.Multiline=true;box.AcceptsReturn=false;box.WordWrap=true;box.TextAlign=HorizontalAlignment.Center;box.TextChanged-=EditingTextChanged;box.TextChanged+=EditingTextChanged;}};
+                  grid.EditingControlShowing+=delegate(object sender,DataGridViewEditingControlShowingEventArgs e){var box=e.Control as TextBox;if(box!=null){box.BackColor=Color.White;box.ForeColor=Color.Black;box.Multiline=true;box.AcceptsReturn=false;box.WordWrap=true;box.TextAlign=HorizontalAlignment.Center;box.TextChanged-=EditingTextChanged;box.TextChanged+=EditingTextChanged;}};
+                  grid.CellBeginEdit+=delegate{grid.EditingPanel.BackColor=Color.White;};
                   grid.CellEndEdit+=delegate(object sender,DataGridViewCellEventArgs e){
                       if(busy||e.RowIndex<0||e.RowIndex>=grid.Rows.Count||e.ColumnIndex<1)return;
                       var row=grid.Rows[e.RowIndex];var cell=row.Cells[e.ColumnIndex];
@@ -720,7 +717,7 @@ jobs:
                       DisposeWhenClosed(menu);menu.Show(System.Windows.Forms.Cursor.Position);
                   };
                   grid.CellValidating+=delegate(object sender,DataGridViewCellValidatingEventArgs e){if(busy||e.RowIndex<0||e.ColumnIndex<1)return;try{WriteCell(grid.Rows[e.RowIndex].Cells[e.ColumnIndex],Convert.ToString(e.FormattedValue));}catch(Exception ex){e.Cancel=true;Error(ex);}};
-                  list.SelectedIndexChanged+=delegate{if(busy)return;if(!FlushNote()){busy=true;list.SelectedItem=loadedPerson;busy=false;return;}ShowRows();LoadNote();};search.TextChanged+=delegate{if(!busy&&FlushNote())RefreshList(Current);};
+                  list.SelectedIndexChanged+=delegate{list.Invalidate();if(busy)return;if(!FlushNote()){busy=true;list.SelectedItem=loadedPerson;busy=false;return;}ShowRows();LoadNote();};search.TextChanged+=delegate{if(!busy&&FlushNote())RefreshList(Current);};
                   Reload(null);
                   Shown+=delegate{if(!testing&&notesRoot==null)try{SelectNotes();}catch(Exception ex){Error(ex);}};
                   int skipped=db.CleanDefaults();if(skipped>0)status.Text="有 "+skipped+" 个旧文件暂时无法检查或清理。";
@@ -1229,12 +1226,14 @@ jobs:
         shell: pwsh
         run: |
           if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
-          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\*\Windows.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
+          $refs = "${env:ProgramFiles(x86)}\Windows Kits\10\References"
+          $sdk = Get-ChildItem "$refs\*\Windows.Foundation.UniversalApiContract\*\Windows.Foundation.UniversalApiContract.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
+          $foundation = Get-ChildItem "$refs\*\Windows.Foundation.FoundationContract\*\Windows.Foundation.FoundationContract.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
           $fx = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
           $rt = Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\*\System.Runtime.WindowsRuntime.dll" | Select-Object -First 1
           if (!$sdk -or !$rt) { throw 'Windows SDK or WinRT support not installed' }
-          & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll "/r:$($sdk.FullName)" "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
+          & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll "/r:$($sdk.FullName)" "/r:$($foundation.FullName)" "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
           if ($LASTEXITCODE) { throw 'Compilation failed' }
           $p = Start-Process .\Zhihui.exe -ArgumentList '--test' -PassThru -Wait
           if (Test-Path test-error.txt) { Get-Content test-error.txt }
