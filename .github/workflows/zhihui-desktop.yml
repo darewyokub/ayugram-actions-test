@@ -632,7 +632,12 @@ jobs:
                   grid.MouseUp+=delegate{if(drag>=0){drag=-1;grid.Capture=false;grid.Cursor=Cursors.Default;}};
                           grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
                   grid.EditingControlShowing+=delegate(object sender,DataGridViewEditingControlShowingEventArgs e){var box=e.Control as TextBox;if(box!=null){box.Multiline=true;box.AcceptsReturn=false;box.WordWrap=true;box.TextAlign=HorizontalAlignment.Center;box.TextChanged-=EditingTextChanged;box.TextChanged+=EditingTextChanged;}};
-                  grid.CellEndEdit+=delegate(object sender,DataGridViewCellEventArgs e){if(!busy&&e.RowIndex>=0&&e.RowIndex<grid.Rows.Count)FitRow(grid.Rows[e.RowIndex]);};
+                  grid.CellEndEdit+=delegate(object sender,DataGridViewCellEventArgs e){
+                      if(busy||e.RowIndex<0||e.RowIndex>=grid.Rows.Count||e.ColumnIndex<1)return;
+                      var row=grid.Rows[e.RowIndex];var cell=row.Cells[e.ColumnIndex];
+                      try{WriteCell(cell,Convert.ToString(cell.Value));}catch(Exception ex){Error(ex);}
+                      FitRow(row);
+                  };
                   grid.CellValueChanged+=delegate(object sender,DataGridViewCellEventArgs e){if(!busy&&e.RowIndex>=0&&e.RowIndex<grid.Rows.Count)FitRow(grid.Rows[e.RowIndex]);};
                   grid.DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
                   grid.ColumnHeadersDefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
@@ -858,6 +863,8 @@ jobs:
                       box.Text="013800000001";box.Select(box.TextLength,0);if(!grid.InsertBreak())return 23;
                       box.SelectedText=numbers.Substring(numbers.IndexOf('\n')+1);if(box.Lines.Length!=5||!grid.EndEdit())return 24;
                       if(grid.Rows[1].Height<5*grid.Font.Height+24||grid.Rows[0].Height>=grid.Rows[1].Height)return 25;
+                      var savedEntry=(Entry)grid.Rows[1].Cells[1].Tag;
+                      if(File.ReadAllText(savedEntry.File,Store.UTF)!=numbers)throw new IOException("Multiline edit not saved before font switch");
                       int beforeWidth=grid.Columns[1].Width;int beforeHeight=grid.Rows[1].Height;int beforeHeader=grid.ColumnHeadersHeight;
                       using(var control=app.FontOptions(0)){
                           var checkFont=(CheckBox)control.Controls[0];var choice=(ComboBox)control.Controls[1];
@@ -867,6 +874,7 @@ jobs:
                           app.SetFontSize(1,24);if(grid.ColumnHeadersHeight<=beforeHeader||grid.Columns[1].HeaderCell.InheritedStyle.Font.SizeInPoints!=24)return 87;
                           app.SetFontSize(2,16);if(grid.Rows[1].Height<=beforeHeight||app.list.Font.SizeInPoints!=10||app.progress.Font.SizeInPoints!=10)return 88;
                           grid.CurrentCell=grid.Rows[1].Cells[1];if(!grid.BeginEdit(false)||grid.EditingControl.Font.SizeInPoints!=16||!grid.EndEdit())return 89;
+                          if(File.ReadAllText(savedEntry.File,Store.UTF)!=numbers)throw new IOException("Text changed during font switch");
                           app.ShowRows();if(grid.Rows[1].Cells[0].InheritedStyle.Font.SizeInPoints!=18||grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints!=16||grid.Columns[2].HeaderCell.InheritedStyle.Font.SizeInPoints!=24)return 90;
                           checkFont.Checked=false;if(choice.Enabled||grid.Rows[1].Cells[0].InheritedStyle.Font.SizeInPoints!=10||grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints!=16)return 91;
                           app.SetFontSize(1,0);app.SetFontSize(2,0);if(grid.ColumnHeadersHeight!=beforeHeader||grid.Rows[1].Height!=beforeHeight||grid.Columns[1].Width!=beforeWidth)throw new IOException(String.Format("Test 92 header {0}->{1}, height {2}->{3}, width {4}->{5}, font {6}, text {7}",beforeHeader,grid.ColumnHeadersHeight,beforeHeight,grid.Rows[1].Height,beforeWidth,grid.Columns[1].Width,grid.Rows[1].Cells[1].InheritedStyle.Font.SizeInPoints,grid.Rows[1].Cells[1].Value));
