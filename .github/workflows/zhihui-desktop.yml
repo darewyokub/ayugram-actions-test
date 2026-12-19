@@ -1229,11 +1229,16 @@ jobs:
           $refs = "${env:ProgramFiles(x86)}\Windows Kits\10\References"
           $sdk = Get-ChildItem "$refs\*\Windows.Foundation.UniversalApiContract\*\Windows.Foundation.UniversalApiContract.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
           $foundation = Get-ChildItem "$refs\*\Windows.Foundation.FoundationContract\*\Windows.Foundation.FoundationContract.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
+          $union = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\*\Windows.winmd" | Sort-Object FullName -Descending | Select-Object -First 1
           $fx = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
           $rt = Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\*\System.Runtime.WindowsRuntime.dll" | Select-Object -First 1
           if (!$sdk -or !$rt) { throw 'Windows SDK or WinRT support not installed' }
-          & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll "/r:$($sdk.FullName)" "/r:$($foundation.FullName)" "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
+          & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll "/r:$($union.FullName)" "/r:$($sdk.FullName)" "/r:$($foundation.FullName)" "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
+          if ($LASTEXITCODE) {
+              $win = Get-ChildItem "$env:WINDIR\System32\WinMetadata\Windows.*.winmd" | ForEach-Object { "/r:$($_.FullName)" }
+              & "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.Xml.Linq.dll /r:System.IO.Compression.dll @win "/r:$($rt.FullName)" "/r:$fx\Facades\System.Runtime.dll" "/r:$fx\Facades\System.Runtime.InteropServices.WindowsRuntime.dll" Zhihui.cs
+          }
           if ($LASTEXITCODE) { throw 'Compilation failed' }
           $p = Start-Process .\Zhihui.exe -ArgumentList '--test' -PassThru -Wait
           if (Test-Path test-error.txt) { Get-Content test-error.txt }
