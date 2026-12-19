@@ -1,0 +1,167 @@
+name: Zhihui Windows Desktop
+on:
+  push:
+    paths: ['.github/workflows/zhihui-desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Create native WinForms source
+        shell: pwsh
+        run: |
+          @'
+          using System;
+          using System.IO;
+          using System.Linq;
+          using System.Text;
+          using System.Drawing;
+          using System.Windows.Forms;
+          using System.Collections.Generic;
+          using System.Xml.Serialization;
+          using System.Threading;
+          
+          public class Entry {
+              public string Name="", Detail="", Time="";
+              public bool Done { get { return !String.IsNullOrEmpty(Time); } }
+              public void Set(bool value){ Time=value?DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"):""; }
+          }
+          public class Person {
+              public string Number="", Name="", Note="";
+              public List<Entry> Items=new List<Entry>();
+              public override string ToString(){return Number+Name;}
+          }
+          class Register : Form {
+              static readonly XmlSerializer xml=new XmlSerializer(typeof(List<Person>));
+              static string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhihuiDesktop");
+              static string path=Path.Combine(folder,"People.xml");
+              List<Person> people=new List<Person>();
+              ListBox list=new ListBox(); TextBox search=new TextBox(); CheckBox pending=new CheckBox();
+              DataGridView grid=new DataGridView(); Label title=new Label(), note=new Label(), status=new Label();
+              Person Current {get{return list.SelectedItem as Person;}}
+              Entry Selected {get{return grid.CurrentRow==null?null:grid.CurrentRow.Tag as Entry;}}
+              static List<Person> Read(string file){
+                  using(var f=File.OpenRead(file)){
+                      var a=(List<Person>)xml.Deserialize(f);
+                      if(a==null || a.Any(p=>p==null || String.IsNullOrWhiteSpace(p.Name)||p.Items==null||p.Items.Any(t=>t==null||String.IsNullOrWhiteSpace(t.Name))))throw new InvalidDataException("数据格式错误");
+                      return a;
+                  }
+              }
+              static void Write(string file,List<Person> a){
+                  string tmp=file+"."+Guid.NewGuid()+".tmp";
+                  try{
+                      using(var f=File.Create(tmp)){xml.Serialize(f,a);f.Flush(true);}
+                      if(File.Exists(file)) File.Replace(tmp,file,file==path?file+".bak":null); else File.Move(tmp,file);
+                  }finally{if(File.Exists(tmp))File.Delete(tmp);}
+              }
+              bool Save(){
+                  try{Write(path,people);status.Text="已保存到本机  ·  "+DateTime.Now.ToString("HH:mm:ss");return true;}
+                  catch(Exception ex){status.Text="未保存，请备份后重试";MessageBox.Show("保存失败，当前修改仍在内存中。请立即备份。\n"+ex.Message);return false;}
+              }
+              static Button Btn(string name,Action action){
+                  var b=new Button{Text=name,AutoSize=true,Height=34,FlatStyle=FlatStyle.Flat,BackColor=Color.Teal,ForeColor=Color.White,Padding=new Padding(5,2,5,2)};
+                  b.FlatAppearance.BorderSize=0;b.Click+=delegate{action();};return b;
+              }
+              static FlowLayoutPanel Bar(params Control[] buttons){var b=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};b.Controls.AddRange(buttons);return b;}
+              static TableLayoutPanel Stack(int[] heights,params Control[] c){
+                  var box=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=c.Length,Margin=new Padding(0)};
+                  box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                  for(int i=0;i<c.Length;i++){box.RowStyles.Add(heights[i]==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));c[i].Dock=DockStyle.Fill;box.Controls.Add(c[i],0,i);}return box;
+              }
+              Register(){
+                  Text="知会  |  通知登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+                  Size=new Size(1120,710);MinimumSize=new Size(960,530);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(16);
+                  var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,285));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(layout);
+                  list.IntegralHeight=false;list.HorizontalScrollbar=true;list.ItemHeight=28; list.BorderStyle=BorderStyle.FixedSingle;
+                  layout.Controls.Add(Stack(new[]{48,30,36,0,50},Bar(Btn("＋ 添加人员",()=>Edit(true,true)),Btn("编辑人员",()=>Edit(true,false))),new Label{Text="搜索姓名、编号、分类或备注"},search,list,Bar(Btn("删除人员",()=>Remove(true)),Btn("数据目录",()=>System.Diagnostics.Process.Start("explorer.exe","\""+folder+"\"")))),0,0);
+                  title.Font=new Font(Font.FontFamily,15,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=note.AutoEllipsis=true;title.UseMnemonic=note.UseMnemonic=false;
+                  pending.Text="只看待处理";pending.AutoSize=true;pending.Margin=new Padding(12,9,0,0);
+                  status.AutoSize=true;status.Margin=new Padding(10,10,0,0);status.ForeColor=Color.Teal;
+                  layout.Controls.Add(Stack(new[]{44,42,50,0,50},title,note,Bar(Btn("＋ 添加分类",()=>Edit(false,true)),Btn("编辑分类",()=>Edit(false,false)),Btn("删除分类",()=>Remove(false)),pending),grid,Bar(Btn("导出 CSV",()=>Transfer(0)),Btn("备份",()=>Transfer(1)),Btn("恢复备份",()=>Transfer(2)),status)),1,0);
+                  grid.AllowUserToAddRows=grid.AllowUserToDeleteRows=grid.RowHeadersVisible=grid.MultiSelect=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;
+                  grid.BackgroundColor=Color.White;grid.BorderStyle=BorderStyle.None;grid.RowTemplate.Height=38;grid.ColumnHeadersHeight=38;grid.EnableHeadersVisualStyles=false;grid.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(222,235,240);
+                  grid.DefaultCellStyle.SelectionBackColor=Color.FromArgb(197,235,230);grid.DefaultCellStyle.SelectionForeColor=Color.Black;
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="分类 / 通知对象",ReadOnly=true,Width=155});
+                  grid.Columns.Add(new DataGridViewCheckBoxColumn{HeaderText="已处理",Width=84});
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="详细信息",ReadOnly=true,AutoSizeMode=DataGridViewAutoSizeColumnMode.Fill,MinimumWidth=130});
+                  grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText="处理时间",ReadOnly=true,Width=174});
+                  foreach(DataGridViewColumn col in grid.Columns)col.SortMode=DataGridViewColumnSortMode.NotSortable;
+                  grid.CurrentCellDirtyStateChanged+=delegate{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};
+                  grid.CellValueChanged+=delegate(object s,DataGridViewCellEventArgs e){
+                      if(e.RowIndex<0||e.ColumnIndex!=1)return;var row=grid.Rows[e.RowIndex];var item=row.Tag as Entry;if(item==null)return;
+                      item.Set(Convert.ToBoolean(row.Cells[1].Value));row.Cells[3].Value=item.Time;Save();Summary();if(pending.Checked)BeginInvoke(new Action(ShowRows));};
+                  grid.CellDoubleClick+=delegate(object s,DataGridViewCellEventArgs e){if(e.RowIndex>=0&&e.ColumnIndex!=1)Edit(false,false);};
+                  list.SelectedIndexChanged+=delegate{ShowRows();};pending.CheckedChanged+=delegate{ShowRows();};search.TextChanged+=delegate{RefreshList(Current);};
+                  FormClosing+=delegate(object s,FormClosingEventArgs e){if(status.Text.StartsWith("未保存")&&!Save())e.Cancel=MessageBox.Show("放弃未保存的修改并退出？","知会",MessageBoxButtons.YesNo)!=DialogResult.Yes;};
+                  if(File.Exists(path))people=Read(path);else people.Add(new Person{Number="127",Name="张三",Note="示例人员，可编辑或删除。勾选表示已通知。",Items={new Entry{Name="张三爸",Detail="电话通知"},new Entry{Name="张三妈",Detail="微信通知"}}});
+                  RefreshList(null);
+              }
+              void RefreshList(Person target){
+                  string q=search.Text.Trim();list.BeginUpdate();list.Items.Clear();
+                  foreach(var p in people)if((p+" "+p.Note).Contains(q)||p.Items.Any(t=>(t.Name+" "+t.Detail).Contains(q)))list.Items.Add(p);
+                  if(list.Items.Count>0)list.SelectedIndex=Math.Max(0,list.Items.IndexOf(target??(Person)list.Items[0]));list.EndUpdate();ShowRows();
+              }
+              void Summary(){var p=Current;title.Text=p==null?"请选择或添加人员":p+"     已处理 "+p.Items.Count(t=>t.Done)+" / "+p.Items.Count+"     待处理 "+p.Items.Count(t=>!t.Done);note.Text=p==null?"":p.Note;}
+              void ShowRows(){grid.Rows.Clear();Summary();if(Current==null)return;foreach(var t in Current.Items)if(!pending.Checked||!t.Done){int i=grid.Rows.Add(t.Name,t.Done,t.Detail,t.Time);grid.Rows[i].Tag=t;}}
+              void Edit(bool person,bool add){
+                  var p=person&&add?new Person():Current;if(p==null){MessageBox.Show("请先添加或选择人员");return;}
+                  var t=add?new Entry():Selected;if(!person&&t==null){MessageBox.Show("请选择分类");return;}
+                  using(var d=new Form{Text=(add?"添加":"编辑")+(person?"人员":"分类 · "+p),Font=Font,ClientSize=new Size(435,355),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Padding=new Padding(15)}){
+                      var num=new TextBox{Text=p.Number,Visible=person};var name=new TextBox{Text=person?p.Name:t.Name};var detail=new TextBox{Text=person?p.Note:t.Detail,Multiline=true,ScrollBars=ScrollBars.Vertical};
+                      var ok=Btn("保存",delegate{});ok.DialogResult=DialogResult.OK;var cancel=Btn("取消",delegate{});cancel.DialogResult=DialogResult.Cancel;
+                      d.Controls.Add(Stack(new[]{26,36,26,36,26,0,45},new Label{Text=person?"编号（可选）":"所属人员："+p},num,new Label{Text=person?"姓名":"分类名称，例如 张三爸"},name,new Label{Text=person?"个人备注":"详细信息"},detail,Bar(ok,cancel)));d.AcceptButton=ok;d.CancelButton=cancel;
+                      while(d.ShowDialog(this)==DialogResult.OK){
+                          string n=name.Text.Trim(),id=num.Text.Trim();if(n.Length==0){MessageBox.Show("名称不能为空");continue;}
+                          if(person?people.Any(x=>x!=p&&x.ToString()==id+n):p.Items.Any(x=>x!=t&&x.Name==n)){MessageBox.Show("名称重复，请修改编号或名称");continue;}
+                          if(person){p.Number=id;p.Name=n;p.Note=detail.Text;if(add)people.Add(p);}else{t.Name=n;t.Detail=detail.Text;if(add)p.Items.Add(t);}
+                          Save();search.Clear();pending.Checked=false;RefreshList(p);break;
+                      }
+                  }
+              }
+              void Remove(bool person){var p=Current;var t=Selected;if(p==null||(!person&&t==null))return;
+                  if(MessageBox.Show("确认删除 "+(person?p+" 及其所有分类":t.Name)+"？","删除确认",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                  if(person)people.Remove(p);else p.Items.Remove(t);Save();RefreshList(p);
+              }
+              static string Quote(string s){s=s??"";if(s.TrimStart().Length>0&&"=+-@".Contains(s.TrimStart()[0]))s="'"+s;return "\""+s.Replace("\"","\"\"")+"\"";}
+              void Transfer(int mode){try{
+                  using(FileDialog d=mode==2?(FileDialog)new OpenFileDialog():new SaveFileDialog()){
+                      d.Filter=mode==0?"Excel CSV|*.csv":"知会备份|*.xml";if(mode!=2)d.FileName="通知登记-"+DateTime.Now.ToString("yyyyMMdd-HHmmss");if(d.ShowDialog(this)!=DialogResult.OK)return;
+                      if(String.Equals(d.FileName,path,StringComparison.OrdinalIgnoreCase))throw new IOException("请选择另外的文件");
+                      if(mode==2){var a=Read(d.FileName);if(MessageBox.Show("用备份中的 "+a.Count+" 人替换所有记录？","恢复",MessageBoxButtons.YesNo)==DialogResult.Yes){Write(path,a);people=a;search.Clear();pending.Checked=false;RefreshList(null);status.Text="恢复成功";}}
+                      else if(mode==1)Write(d.FileName,people);
+                      else using(var w=new StreamWriter(d.FileName,false,new UTF8Encoding(true))){w.WriteLine("编号,姓名,个人备注,分类,详细信息,状态,处理时间");foreach(var p in people)foreach(var t in p.Items.DefaultIfEmpty(new Entry()))w.WriteLine(String.Join(",",new[]{p.Number,p.Name,p.Note,t.Name,t.Detail,t.Name==""?"":t.Done?"已处理":"待处理",t.Time}.Select(Quote)));}
+                  }
+              }catch(Exception e){MessageBox.Show(e.Message);}}
+              [STAThread] static int Main(string[] args){
+                  bool test=args.Contains("--test");try{
+                      Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+                      if(test){folder=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());path=Path.Combine(folder,"test.xml");}
+                      Directory.CreateDirectory(folder);
+                      if(test){using(var app=new Register()){
+                          if(app.Current.ToString()!="127张三"||app.grid.Rows.Count!=2)return 2;
+                          app.grid.Rows[0].Cells[1].Value=true;if(!Read(path)[0].Items[0].Done)return 3;
+                          app.grid.Rows[0].Cells[1].Value=false;if(Read(path)[0].Items[0].Done)return 4;
+                          app.people.Add(new Person{Number="001",Name="李四"});Write(path,app.people);if(Read(path)[1].ToString()!="001李四")return 5;
+                      }Directory.Delete(folder,true);return 0;}
+                      bool first;using(var mutex=new Mutex(true,"ZhihuiDesktopRegisterV1",out first)){if(!first){MessageBox.Show("登记表已经打开");return 0;}Application.Run(new Register());}return 0;
+                  }catch(Exception e){if(test)File.WriteAllText("test-error.txt",e.ToString());else MessageBox.Show("启动失败，未覆盖原数据。\n"+e.Message+"\n"+path);return 1;}
+              }
+          }
+          '@ | Set-Content -Encoding utf8BOM Zhihui.cs
+      - name: Compile x64 and verify local storage and checkboxes
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll Zhihui.cs
+          if ($LASTEXITCODE) { throw 'Compilation failed' }
+          $p = Start-Process .\Zhihui.exe -ArgumentList '--test' -PassThru -Wait
+          if (Test-Path test-error.txt) { Get-Content test-error.txt }
+          if ($p.ExitCode -ne 0) { throw "Test error $($p.ExitCode)" }
+          Get-FileHash Zhihui.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zhihui-Windows-x64
+          path: Zhihui.exe
+          if-no-files-found: error
