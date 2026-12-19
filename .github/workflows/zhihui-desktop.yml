@@ -349,7 +349,62 @@ jobs:
           }
           class Register: Form {
               bool fitting;
-              const string fontPrefs=@"HKEY_CURRENT_USER\Software\ZhihuiDesktop\Fonts";
+              static PortableSettings settings6;
+              sealed class PortableSettings {
+                  const string Header="[Zhihui6]";
+                  readonly string home,file;
+                  string original;
+                  readonly Dictionary<string,string> data=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                  public PortableSettings(string folder){
+                      home=Canon(folder);file=Path.Combine(home,"配置.ini");
+                      if(!File.Exists(file))return;
+                      original=File.ReadAllText(file,Store.UTF);
+                      string[] lines=original.Split(new[]{"\r\n","\n"},StringSplitOptions.RemoveEmptyEntries);
+                      if(lines.Length==0||lines[0]!=Header)throw new IOException("配置.ini 格式不符。请先备份并移走该文件，再重新启动。\n"+file);
+                      foreach(var line in lines.Skip(1)){
+                          int sep=line.IndexOf('=');if(sep<1||data.ContainsKey(line.Substring(0,sep)))throw new IOException("配置.ini 存在无效或重复的设置，原文件已保留。\n"+file);
+                          data.Add(line.Substring(0,sep),line.Substring(sep+1));
+                      }
+                  }
+                  string Pack(string path){
+                      string full=Canon(path);if(full.Equals(home,StringComparison.OrdinalIgnoreCase))return ".";
+                      return full.StartsWith(home,StringComparison.OrdinalIgnoreCase)?@".\"+full.Substring(home.Length).TrimEnd('\\'):Path.GetFullPath(path);
+                  }
+                  string Unpack(string value){
+                      if(String.IsNullOrEmpty(value))return null;
+                      if(value==".")return Path.GetFullPath(Path.Combine(home,"."));
+                      if(value.StartsWith(@".\",StringComparison.Ordinal)){
+                          string full=Path.GetFullPath(Path.Combine(home,value));
+                          if(!Canon(full).StartsWith(home,StringComparison.OrdinalIgnoreCase))throw new IOException("配置.ini 中的相对路径超出程序目录。");
+                          return full;
+                      }
+                      if(!Regex.IsMatch(value,@"^(?:[a-zA-Z]:\\|\\\\)"))throw new IOException("配置.ini 中的路径无效。");
+                      return Path.GetFullPath(value);
+                  }
+                  string Get(string key){string value;return data.TryGetValue(key,out value)?value:null;}
+                  public string Root {get{return Unpack(Get("Data"));}}
+                  public int FontSize(string key){int n;return Int32.TryParse(Get(key),out n)&&n>=8&&n<=32?n:0;}
+                  string Pair(string root){
+                      string packed=Pack(root);
+                      for(int i=0;i<=data.Count;i++){
+                          string id=i.ToString();var existing=Get("Folder"+id);
+                          if(existing==null||String.Equals(existing,packed,StringComparison.OrdinalIgnoreCase))return id;
+                      }
+                      throw new IOException("无法匹配进度目录");
+                  }
+                  public string Notes(string root){string id=Pair(root);return Get("Folder"+id)==null?null:Unpack(Get("Notes"+id));}
+                  public void RememberNotes(string root,string notes){string id=Pair(root);Save("Folder"+id,Pack(root),"Notes"+id,Pack(notes));}
+                  public void RememberRoot(string root){Save("Data",Pack(root));}
+                  public void Save(params string[] changes){
+                      var copy=new Dictionary<string,string>(data,StringComparer.OrdinalIgnoreCase);
+                      for(int i=0;i<changes.Length;i+=2)copy[changes[i]]=changes[i+1];
+                      string text=Header+"\r\n"+String.Concat(copy.Select(p=>p.Key+"="+p.Value+"\r\n"));
+                      if(text==original)return;
+                      try{Store.Put(file,text,original);}catch(Exception ex){throw new IOException("无法保存配置.ini，请将程序解压到可写的独立文件夹，或检查配置文件是否被修改。\n"+file+"\n"+ex.Message,ex);}
+                      original=text;data.Clear();foreach(var pair in copy)data.Add(pair.Key,pair.Value);
+                  }
+              }
+              static void RememberData(string path){try{settings6.RememberRoot(path);}catch(Exception ex){Error(ex);}}
               readonly string[] fontKeys={"RowLabel","ColumnLabel","CellText"};
               readonly int[] sizes={0,0,0};
               readonly Dictionary<int,Font> fontCache=new Dictionary<int,Font>();
@@ -359,11 +414,11 @@ jobs:
               }
               void InitFonts(){
                   Disposed+=delegate{foreach(var f in fontCache.Values)f.Dispose();};
-                  if(testing)return;
-                  try{for(int i=0;i<3;i++){
-                      object saved=Microsoft.Win32.Registry.GetValue(fontPrefs,fontKeys[i],0);
-                      if(saved is int&&(int)saved>=8&&(int)saved<=32)sizes[i]=(int)saved;
-                  }}catch(Exception ex){Error(ex);}
+                  if(settings6==null)return;
+                  for(int i=0;i<3;i++)sizes[i]=settings6.FontSize(fontKeys[i]);
+          
+          
+          
               }
               void ApplyFonts(){
                   bool old=busy;busy=true;
@@ -379,7 +434,7 @@ jobs:
               }
               void SetFontSize(int slot,int size){
                   if(size!=0&&(size<8||size>32))throw new ArgumentOutOfRangeException("size");
-                  if(!testing)Microsoft.Win32.Registry.SetValue(fontPrefs,fontKeys[slot],size,Microsoft.Win32.RegistryValueKind.DWord);
+                  if(settings6!=null)settings6.Save(fontKeys[slot],size.ToString());
                   sizes[slot]=size;ApplyFonts();
               }
               Control FontOptions(int slot){
@@ -448,7 +503,7 @@ jobs:
               readonly Label directoryLabel=new Label();
               string notesRoot,loadedPerson,loadedText;
               bool readingNote,notesChanged;
-              const string prefs=@"HKEY_CURRENT_USER\Software\ZhihuiDesktop\Progress";
+          
               static string Canon(string dir){return Path.GetFullPath(dir).TrimEnd('\\')+"\\";}
               static void CheckNotes(Store data,string dir){
                   if(!Directory.Exists(dir))throw new IOException("进度目录不可用，请重新选择。");
@@ -548,12 +603,12 @@ jobs:
                       if(d.ShowDialog(this)!=DialogResult.OK)return;
                       CheckNotes(db,d.SelectedPath);notesRoot=d.SelectedPath;ReadFlags();
                       noteTip.SetToolTip(directoryLabel,notesRoot);SortPeople(Current);LoadNote();
-                      if(!testing)Microsoft.Win32.Registry.SetValue(prefs,Canon(db.Root),notesRoot);
+                      if(settings6!=null)settings6.RememberNotes(db.Root,notesRoot);
                   }
               }
               void ResetNotes(){
                   notesRoot=null;loadedPerson=null;loadedText=null;
-                  if(!testing)try{var path=Microsoft.Win32.Registry.GetValue(prefs,Canon(db.Root),null) as string;if(!String.IsNullOrEmpty(path)){CheckNotes(db,path);notesRoot=path;}}catch(Exception){notesRoot=null;}
+                  if(settings6!=null)try{var path=settings6.Notes(db.Root);if(!String.IsNullOrEmpty(path)){CheckNotes(db,path);notesRoot=path;}}catch(Exception){notesRoot=null;}
                   noteTip.SetToolTip(directoryLabel,notesRoot??"请点击进度目录");
               }
               void ChangeName(string oldName,string newName){
@@ -591,7 +646,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  5.0    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
+                  Text="知会  6.0 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -732,7 +787,7 @@ jobs:
               void Reload(string person){ReadFlags();busy=true;location.Text="数据目录    "+db.Root;search.Clear();busy=false;RefreshList(person);}
               void Pin(Category g){Change(()=>{g.Pinned=!g.Pinned;db.SaveSettings();},Current);}
               static void Open(string path){if(!Directory.Exists(path))throw new IOException("文件夹不存在");System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");}
-              void Switch(){if(!FlushNote())return;string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;ResetNotes();Reload(null);int skipped=db.CleanDefaults();if(skipped>0)status.Text="部分旧文件无法清理";if(notesRoot==null)SelectNotes();}
+              void Switch(){if(!FlushNote())return;string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;RememberData(db.Root);ResetNotes();Reload(null);int skipped=db.CleanDefaults();if(skipped>0)status.Text="部分旧文件无法清理";if(notesRoot==null)SelectNotes();}
               void RenamePerson(){string p=Current;if(p==null)throw new IOException("请先选择人员");string n=Ask("编辑人员名称","更改编号和姓名，同时重命名人员文件夹",p);if(n==null)return;n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>ChangeName(p,n),n);}
               void AddColumn(){var g=Group;EditHeader(g,g.Columns.Count);}
               void EditHeader(Category g,int i){string old=i<g.Columns.Count?g.LabelFor(g.Columns[i]):"";string n=Ask("自定义表头 · "+g.Name,"输入列名，所有行共用表头",old);if(n==null||old==n)return;if(i<g.Columns.Count){RenameColumn(i,n);return;}
@@ -975,20 +1030,47 @@ jobs:
                       if(app.grid.Rows.Count!=0)return 83;
                       File.Delete(bad.StateFile);app.ShowRows();if(app.grid.Rows.Count!=2)return 84;
                   }
+                  string portableDir=Directory.CreateDirectory(Path.Combine(dir,"便携版")).FullName;
+                  string userData=Directory.CreateDirectory(Path.Combine(portableDir,"数据=甲")).FullName;
+                  string userNotes=Directory.CreateDirectory(Path.Combine(portableDir,"进度 甲")).FullName;
+                  string iniFile=Path.Combine(portableDir,"配置.ini");
+                  settings6=new PortableSettings(portableDir);
+                  if(settings6.Root!=null||File.Exists(iniFile))return 93;
+                  var portableDb=new Store(userData);portableDb.Add("101 王五");portableDb.AddGroup("联系");
+                  RememberData(userData);settings6.RememberNotes(userData,userNotes);settings6.RememberNotes(testRoot,notes);
+                  using(var app=new Register(portableDb)){
+                      app.SetFontSize(0,14);app.SetFontSize(1,16);app.SetFontSize(2,18);
+                      app.progress.Text="已通知";if(!app.FlushNote())return 94;app.ToggleUrgent("101 王五");
+                  }
+                  if(!File.Exists(iniFile)||File.ReadAllText(iniFile).Contains(portableDir))return 95;
+                  string movedHome=Path.Combine(dir,"移动后的程序");Directory.Move(portableDir,movedHome);
+                  settings6=new PortableSettings(movedHome);
+                  if(settings6.Root!=Path.Combine(movedHome,"数据=甲")||settings6.Notes(testRoot)!=notes)return 96;
+                  using(var app=new Register(new Store(settings6.Root))){
+                      if(app.notesRoot!=Path.Combine(movedHome,"进度 甲")||app.progress.Text!="已通知"||!app.Urgent("101 王五"))return 97;
+                      if(!app.sizes.SequenceEqual(new[]{14,16,18}))return 98;
+                  }
+                  string movedIni=Path.Combine(movedHome,"配置.ini");File.WriteAllText(movedIni,"其他程序的设置",Store.UTF);
+                  try{settings6.Save("CellText","12");return 99;}catch(IOException){}
+                  try{new PortableSettings(movedHome);return 100;}catch(IOException){}
+                  if(File.ReadAllText(movedIni)!="其他程序的设置")return 101;
+                  File.Delete(movedIni);settings6=new PortableSettings(movedHome);if(settings6.Root!=null||settings6.FontSize("RowLabel")!=0||!File.Exists(Path.Combine(movedHome,"数据=甲","知会清单.txt")))return 102;
+                  settings6=null;
                   Directory.Delete(dir,true);return 0;
               }
               [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
                   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(testing)return Test();
                   bool first;using(var mutex=new Mutex(true,"ZhihuiDesktopRegisterV2",out first)){if(!first){MessageBox.Show("登记表已经打开");return 0;}
-                  string root=Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\ZhihuiDesktop","Directory",null) as string;
+                  settings6=new PortableSettings(Application.StartupPath);string root=settings6.Root;
                   if(!Directory.Exists(root)||!File.Exists(Path.Combine(root,"知会清单.txt")))root=Choose(null);
-                  while(root!=null){try{var db=new Store(root);using(var app=new Register(db)){Application.Run(app);try{Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\ZhihuiDesktop","Directory",app.db.Root);}catch{}return 0;}}catch(Exception e){Error(e);root=Choose(null);}}}return 0;
+                  while(root!=null){try{var db=new Store(root);using(var app=new Register(db)){RememberData(db.Root);Application.Run(app);return 0;}}catch(Exception e){Error(e);root=Choose(null);}}}return 0;
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Compile and verify independent fonts, multiline editing and data recovery
+      - name: Verify portable settings, relocation, editing and data recovery
         shell: pwsh
         run: |
+          if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /out:Zhihui.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll Zhihui.cs
           if ($LASTEXITCODE) { throw 'Compilation failed' }
           $p = Start-Process .\Zhihui.exe -ArgumentList '--test' -PassThru -Wait
@@ -997,6 +1079,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v5.0-Windows-x64
+          name: Zhihui-v6.0-Portable-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
