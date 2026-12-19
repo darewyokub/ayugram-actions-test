@@ -748,7 +748,60 @@ jobs:
                   if(cell.ColumnIndex==0){var g=(Category)cell.OwningRow.Tag;menu.Items.Add(new ToolStripSeparator());menu.Items.Add("编辑行名…",null,delegate{run(EditRow);});menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{run(()=>Pin(g));});}
               }
               class Entry {public string File,Text,StateFile,Raw; public string Dir;public string[] Files=new string[0];}
-              static readonly string[] Formats=".jpg .jpeg .jfif .png .bmp .gif .webp .tif .tiff .heic .avif .pdf .txt .csv .docx .xlsx .pptx .doc .xls .ppt .odt .ods .odp .mp3 .wav .mp4 .mov .m4a .zip .7z .rar".Split(' ');
+              static readonly string[] Pictures=".jpg .jpeg .jfif .png .bmp .gif .tif .tiff".Split(' ');
+              static readonly string[] Plain=".txt .log .md .json .xml .yaml .yml .ini .srt .html .htm".Split(' ');
+              static readonly string[] Sheets=".csv .tsv .xlsx .xlsm .xltx".Split(' ');
+              static readonly string[] Docs=".docx .pptx .odt .odp .zip".Split(' ');
+              static readonly string[] Internal=Pictures.Concat(Plain).Concat(Sheets).Concat(Docs).Concat(new[]{".pdf"}).ToArray();
+              static readonly string[] External=".webp .heic .heif .avif .svg .ico .doc .xls .xlsb .ppt .pps .ppsx .rtf .ods .wps .et .dps .ofd .epub .mp3 .wav .m4a .flac .aac .ogg .wma .mp4 .mov .mkv .avi .wmv .webm .m4v .mpg .mpeg .3gp .7z .rar .tar .gz .bz2 .xz .tgz".Split(' ');
+              static readonly string[] Formats=Internal.Concat(External).ToArray();
+              static string Mask(string[] types){return String.Join(";",types.Select(x=>"*"+x));}
+              static string FileFilters(bool importing){return (importing?"所有支持的附件|"+Mask(Formats)+"|":"")+"内置只读预览|"+Mask(Internal)+"|表格|"+Mask(Sheets)+"|PDF|*.pdf|图片|"+Mask(Pictures)+"|文本|"+Mask(Plain)+"|文档正文及压缩包目录|"+Mask(Docs)+(importing?"|使用系统程序打开|"+Mask(External):"");}
+              static string ReadPlain(FileStream input){
+                  if(input.Length>48*1024*1024)throw new IOException("文件超过 48 MB，无法预览。");
+                  try{using(var r=new StreamReader(input,new UTF8Encoding(false,true),true,4096,true))return r.ReadToEnd();}
+                  catch(DecoderFallbackException){input.Position=0;using(var r=new StreamReader(input,Encoding.GetEncoding(54936),false,4096,true))return r.ReadToEnd();}
+              }
+              static string DocumentText(FileStream input,string ext){
+                  using(var z=new ZipArchive(input,ZipArchiveMode.Read,true)){
+                      if(z.Entries.Count>50000)throw new IOException("压缩包项目过多。");
+                      if(ext==".zip")return String.Join("\r\n",z.Entries.Select(e=>e.FullName+"    "+e.Length+" 字节"));
+                      var parts=ext==".pptx"?z.Entries.Where(e=>Regex.IsMatch(e.FullName,@"^ppt/slides/slide[0-9]+\.xml$")).OrderBy(e=>Int32.Parse(Regex.Match(e.FullName,@"\d+").Value)).ToArray():new[]{z.GetEntry(ext==".docx"?"word/document.xml":"content.xml")};
+                      var b=new StringBuilder();long total=0;int index=0;
+                      foreach(var part in parts){
+                          if(part==null)throw new IOException("未找到文档正文。");
+                          if((total+=part.Length)>24000000)throw new IOException("正文超过预览大小上限。");
+                          if(ext==".pptx")b.AppendLine("—— 幻灯片 "+(++index)+" ——");
+                          using(var stream=part.Open())using(var xml=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=24000000})){
+                              while(xml.Read()){
+                                  if(xml.NodeType==XmlNodeType.Text||xml.NodeType==XmlNodeType.CDATA)b.Append(xml.Value);
+                                  else if(xml.NodeType==XmlNodeType.EndElement&&(xml.LocalName=="p"||xml.LocalName=="h"))b.AppendLine();
+                                  else if(xml.NodeType==XmlNodeType.Element){if(xml.LocalName=="tab")b.Append('\t');else if(xml.LocalName=="br"||xml.LocalName=="line-break")b.AppendLine();}
+                                  if(b.Length>8000000)throw new IOException("正文过长，无法预览。");
+                              }
+                          }
+                      }return b.ToString();
+                  }
+              }
+              void ViewContent(FileStream input,Form d,string ext){
+                  if(Pictures.Contains(ext)){
+                      using(var image=Image.FromStream(input,false,true)){
+                          if((long)image.Width*image.Height>80000000)throw new IOException("图片尺寸过大。");
+                          var panel=new Panel{AutoScroll=true,BackColor=Color.FromArgb(54,62,70)};
+                          var picture=new PictureBox{Image=image,SizeMode=PictureBoxSizeMode.Zoom,Dock=DockStyle.Fill};panel.Controls.Add(picture);
+                          d.Controls.Add(Stack(new[]{44,0},Bar(Btn("适合窗口",()=>{picture.Dock=DockStyle.Fill;picture.SizeMode=PictureBoxSizeMode.Zoom;}),Btn("原始大小",()=>{picture.Dock=DockStyle.None;picture.SizeMode=PictureBoxSizeMode.Normal;picture.Size=image.Size;})),panel));
+                          try{if(testing){d.Show();Application.DoEvents();if(picture.Image.Width!=16)throw new Exception("Image preview");d.Close();}else d.ShowDialog(this);}finally{if(!picture.IsDisposed)picture.Image=null;}
+                      }
+                  }else{
+                      bool doc=Docs.Contains(ext);if(!doc&&input.Length>8000000)throw new IOException("文本超过 8 MB，无法预览。");
+                      string content=doc?DocumentText(input,ext):ReadPlain(input);
+                      string caption=ext==".zip"?"仅列出文件，不解压":doc?"仅预览正文，不保留原版式":"纯文本 · 只读";
+                      var text=new TextBox{ReadOnly=true,Multiline=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,MaxLength=0,BackColor=Color.White,Text=PhoneGrid.Lines(content)};
+                      d.Controls.Add(Stack(new[]{36,0},new Label{Text=caption,ForeColor=Color.Teal,TextAlign=ContentAlignment.MiddleLeft},text));
+                      if(testing){d.Show();Application.DoEvents();if(!text.ReadOnly||!text.Text.Contains("测试"))throw new Exception("Text preview "+ext);d.Close();}else d.ShowDialog(this);
+                  }
+              }
+          
               static bool Allowed(string file){return Formats.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase);}
               sealed class Workbook {
                   readonly ZipArchive zip;
@@ -806,11 +859,10 @@ jobs:
                       return raw;
                   }
                   readonly string csv;
+                  readonly bool tsv;
                   public Workbook(FileStream input){
-                      if(input.Length>48*1024*1024)throw new IOException("CSV 超过 48 MB，无法预览。");
-                      try{using(var r=new StreamReader(input,new UTF8Encoding(false,true),true,4096,true))csv=r.ReadToEnd();}
-                      catch(DecoderFallbackException){input.Position=0;using(var r=new StreamReader(input,Encoding.GetEncoding(54936),false,4096,true))csv=r.ReadToEnd();}
-                      Names.Add("CSV · 只读");
+                      csv=ReadPlain(input);tsv=Path.GetExtension(input.Name).Equals(".tsv",StringComparison.OrdinalIgnoreCase);
+                      Names.Add(tsv?"TSV · 只读":"CSV · 只读");
                   }
                   static char Separator(string s){
                       int[] counts=new int[3];string choices=",\t;";bool inside=false;int lines=0;
@@ -822,7 +874,7 @@ jobs:
                   }
                   Dictionary<long,string> CsvCells(out int rows,out int cols){
                       var cells=new Dictionary<long,string>();rows=cols=0;int col=0,i=0;
-                      char sep=Separator(csv);if(csv.Length>=5&&csv.StartsWith("sep=",StringComparison.OrdinalIgnoreCase)&&(csv.Length==5||csv[5]=='\r'||csv[5]=='\n')){
+                      char sep=tsv?'\t':Separator(csv);if(csv.Length>=5&&csv.StartsWith("sep=",StringComparison.OrdinalIgnoreCase)&&(csv.Length==5||csv[5]=='\r'||csv[5]=='\n')){
                           sep=csv[4];i=5;if(i<csv.Length&&csv[i]=='\r')i++;if(i<csv.Length&&csv[i]=='\n')i++;
                       }
                       var field=new StringBuilder();bool quoted=false,started=false;
@@ -925,12 +977,12 @@ jobs:
                       table.Enter+=delegate{d.AcceptButton=null;};term.Enter+=delegate{d.AcceptButton=go;};d.ShowDialog(this);if(selected!=null)Jump(selected);
                   }
               }
-              void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter="表格和 PDF|*.xlsx;*.csv;*.pdf|CSV 表格|*.csv|Excel 工作簿|*.xlsx|PDF 文档|*.pdf"})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
+              void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter=FileFilters(false)})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
               void Preview(string file){
-                  string ext=Path.GetExtension(file).ToLowerInvariant();if(ext!=".pdf"&&ext!=".xlsx"&&ext!=".csv")throw new IOException("请选择 XLSX、CSV 或 PDF 文件。");
+                  string ext=Path.GetExtension(file).ToLowerInvariant();if(!Internal.Contains(ext))throw new IOException("此格式不支持内置预览。");
                   try{using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                   using(var d=new Form{Text="只读预览   ·   "+Path.GetFileName(file),Font=Font,Size=new Size(1100,750),MinimumSize=new Size(670,430),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(8),BackColor=BackColor}){
-                      if(ext==".pdf")ShowPdf(input,d);else if(ext==".csv")ShowBook(new Workbook(input),d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))ShowBook(new Workbook(zip),d);
+                      if(ext==".pdf")ShowPdf(input,d);else if(Pictures.Contains(ext)||Plain.Contains(ext)||Docs.Contains(ext))ViewContent(input,d,ext);else if(ext==".csv"||ext==".tsv")ShowBook(new Workbook(input),d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))ShowBook(new Workbook(zip),d);
                   }}catch(Exception ex){throw new IOException("无法预览，请检查文件是否损坏或有密码保护。\n"+ex.GetBaseException().Message,ex);}
               }
               void ShowBook(Workbook book,Form d){
@@ -988,7 +1040,7 @@ jobs:
                       try{if(testing){d.Show();Application.DoEvents();if(picture.Image==null||pdf.PageCount!=2)throw new Exception("PDF preview");num.Value=2;zoom.SelectedIndex=3;if(picture.Image==null)throw new Exception("PDF page");}else d.ShowDialog(this);}finally{if(picture.Image!=null)picture.Image.Dispose();}
                   }
               }
-              void Launch(string file){try{if(new[]{".pdf",".xlsx",".csv"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)){Preview(file);return;}if(!Allowed(file)||!File.Exists(file))throw new IOException("文件不存在或不支持直接打开");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=Path.GetFullPath(file),UseShellExecute=true,Verb="open"});}catch(Exception e){Error(e);}}
+              void Launch(string file){try{if(Internal.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)){Preview(file);return;}if(!Allowed(file)||!File.Exists(file))throw new IOException("文件不存在或不支持直接打开");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=Path.GetFullPath(file),UseShellExecute=true,Verb="open"});}catch(Exception e){Error(e);}}
               static string CopyToCell(string source,string dir){
                   if(!Allowed(source))throw new IOException("不支持该文件格式："+Path.GetFileName(source));
                   Directory.CreateDirectory(dir);string target=Path.Combine(dir,Path.GetFileName(source));int suffix=2;
@@ -1000,7 +1052,7 @@ jobs:
                   a.Files=Directory.Exists(a.Dir)?Directory.GetFiles(a.Dir).Where(Allowed).OrderBy(f=>f).ToArray():new string[0];
                   if(a.Files.Length>0){cell.Style.Padding=new Padding(3,3,3,24);cell.OwningRow.MinimumHeight=53;cell.ToolTipText=Record.States[Array.IndexOf(Record.Colors,cell.Style.BackColor)]+"\n"+String.Join("\n",a.Files.Select(f=>Path.GetFileName(f)));}
               }
-              void ImportFiles(DataGridViewCell cell){using(var d=new OpenFileDialog{Title="导入文件到当前单元格",Multiselect=true,RestoreDirectory=true,Filter="支持的文件|"+String.Join(";",Formats.Select(x=>"*"+x))+"|图片|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.heic|PDF|*.pdf|办公文档|*.doc;*.docx;*.xls;*.xlsx;*.ppt;*.pptx;*.txt;*.csv"}){
+              void ImportFiles(DataGridViewCell cell){using(var d=new OpenFileDialog{Title="导入文件到当前单元格",Multiselect=true,RestoreDirectory=true,Filter=FileFilters(true)}){
                   if(d.ShowDialog(this)!=DialogResult.OK)return;var entry=(Entry)cell.Tag;
                   try{foreach(string source in d.FileNames)CopyToCell(source,entry.Dir);status.Text="已复制到  "+entry.Dir;}
                   finally{UpdateFiles(cell);FitRow(cell.OwningRow);grid.InvalidateCell(cell);}
@@ -1157,7 +1209,16 @@ jobs:
                   string csvPath=Path.Combine(dir,"中文.csv"),gbPath=Path.Combine(dir,"GBK.CSV");
                   string contents="编号,姓名,说明,备注\r\n00137,张三,\"甲,乙\r\n说\"\"好\"\"\",\r\n002,李四,,完成\r\n";
                   File.WriteAllText(csvPath,contents,Store.UTF);File.WriteAllText(gbPath,contents,Encoding.GetEncoding(936));
-                  using(var app=new Register(new Store(dir))){foreach(var path in new[]{x,p,csvPath,gbPath}){
+                  string more=Directory.CreateDirectory(Path.Combine(dir,"格式预览")).FullName;
+                  File.WriteAllText(Path.Combine(more,"说明.TXT"),"中文测试",Encoding.GetEncoding(936));
+                  File.WriteAllText(Path.Combine(more,"表格.tsv"),contents.Replace("编号,姓名,说明,备注","编号\t姓名\t说明\t备注").Replace("00137,张三,","00137\t张三\t").Replace("\",\r\n002,李四,,完成","\"\t\r\n002\t李四\t\t完成"),Encoding.Unicode);
+                  using(var picture=new Bitmap(16,16))picture.Save(Path.Combine(more,"图片.png"),System.Drawing.Imaging.ImageFormat.Png);
+                  foreach(string extension in Docs)using(var output=File.Create(Path.Combine(more,"资料"+extension)))using(var archive=new ZipArchive(output,ZipArchiveMode.Create)){
+                      string part=extension==".zip"?"测试.txt":extension==".docx"?"word/document.xml":extension==".pptx"?"ppt/slides/slide1.xml":"content.xml";
+                      using(var writer=new StreamWriter(archive.CreateEntry(part).Open()))writer.Write("<doc><p><t>测试</t></p></doc>");
+                  }
+                  if(!Allowed("演示.WPS")||!Allowed("归档.7z")||Allowed("程序.exe"))throw new Exception("File filter");
+                  using(var app=new Register(new Store(dir))){foreach(var path in new[]{x,p,csvPath,gbPath}.Concat(Directory.GetFiles(more))){
                       byte[] before=File.ReadAllBytes(path);File.SetAttributes(path,FileAttributes.ReadOnly);
                       try{app.Preview(path);if(!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Source modified");}finally{File.SetAttributes(path,FileAttributes.Normal);}
                   }}
@@ -1369,7 +1430,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Test CSV, Excel and PDF previews, editor menu, search and portable settings
+      - name: Test common file formats, editor menu, search and portable settings
         shell: pwsh
         run: |
           if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
