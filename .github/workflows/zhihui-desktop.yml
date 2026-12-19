@@ -524,7 +524,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  4.9    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+                  Text="知会  4.10    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -727,7 +727,7 @@ jobs:
                           return new {Person=x,NoNumber=i==0,Number=digits.ToString().TrimStart('0'),Name=x.Substring(i).TrimStart()};
                       });
                       foreach(var item in people.OrderByDescending(x=>Urgent(x.Person)).ThenBy(x=>x.NoNumber)
-                          .ThenBy(x=>x.Number.Length).ThenBy(x=>x.Number,StringComparer.Ordinal)
+                          .ThenByDescending(x=>x.Number.Length).ThenByDescending(x=>x.Number,StringComparer.Ordinal)
                           .ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ThenBy(x=>x.Person,StringComparer.Ordinal))list.Items.Add(item.Person);
                       if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));
                   }finally{list.EndUpdate();busy=wasBusy;}
@@ -752,7 +752,7 @@ jobs:
               static int Test(){string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
                   var db=new Store(dir);db.Add("137 张三");db.AddGroup("爸");db.AddGroup("妈");db.Add("136 李四");
                   db.Groups[0].Children.Add("旧项目");db.Save();db.Init("137 张三","爸","旧项目");
-                  using(var app=new Register(db)){if(app.Current!="136 李四")return 66;app.list.SelectedItem="137 张三";
+                  using(var app=new Register(db)){if(app.Current!="137 张三")return 66;app.list.SelectedItem="137 张三";
                       if(app.grid.Rows.Count!=2||app.grid.Columns.Count!=3||app.grid.Columns[1].HeaderText!="")return 2;
                       if(app.grid.Columns.Cast<DataGridViewColumn>().Any(c=>c.HeaderText=="状态"))return 3;
                       app.Group.NameColumn(0,"手机号");app.Group.NameColumn(1,"地址");db.ApplyNames();app.ShowRows();
@@ -825,7 +825,7 @@ jobs:
                   try{CheckNotes(sample,testRoot);return 41;}catch(IOException){}
                   try{CheckNotes(sample,Path.Combine(testRoot,"137 张三"));return 42;}catch(IOException){}
                   CheckNotes(sample,notes);
-                  using(var app=new Register(sample)){if(app.Current!="136 李四")return 66;app.list.SelectedItem="137 张三";
+                  using(var app=new Register(sample)){if(app.Current!="137 张三")return 66;app.list.SelectedItem="137 张三";
                       if(File.Exists(sample.PathOf("137 张三","爸",""))||File.Exists(sample.PathOf("137 张三","爸","旧项")))return 43;
                       if(!File.ReadAllText(sample.PathOf("137 张三","妈","")).EndsWith("重要记录")||!File.Exists(sample.PathOf("136 李四","妈","")))return 44;
                       app.notesRoot=notes;app.LoadNote();app.progress.Text="已打电话";app.nextStep.Text="明天补发资料";app.list.SelectedItem="136 李四";
@@ -844,7 +844,7 @@ jobs:
                       if(app.list.SelectedIndex!=0||app.Current!="136 李四"||app.DisplayPerson(app.Current)!="★  136 李四"||app.PersonState(app.Current)!=3||app.nextStep.Text!="周五回访")return 59;
                       app.SetPersonState(app.Current,1);app.ReadFlags();if(!app.Urgent(app.Current)||app.PersonState(app.Current)!=1)return 60;
                       app.SetPersonState(app.Current,3);app.search.Text="136";app.search.Clear();if(app.list.SelectedIndex!=0||app.Current!="136 李四")return 61;
-                      app.ToggleUrgent("137 张三");if(app.list.SelectedIndex!=0||app.Current!="136 李四")return 62;
+                      app.ToggleUrgent("137 张三");if(app.list.SelectedIndex!=1||app.Current!="136 李四")return 62;
                       using(var menu=app.PersonMenu("136 李四")){menu.Items[5].PerformClick();}
                       if(app.Urgent("136 李四")||app.PersonState("136 李四")!=3||app.list.SelectedIndex!=1)return 63;
                       app.list.SelectedIndex=0;
@@ -857,15 +857,16 @@ jobs:
                   var sequence=new Store(orderRoot);
                   foreach(string person in new[]{"137 张三","未编号","10 李四","002 B","2 A","001 甲","135 乙","136 丙","9999999999999999999999 丁"})sequence.Add(person);
                   using(var app=new Register(new Store(orderRoot))){
-                      string[] expected={"001 甲","2 A","002 B","10 李四","135 乙","136 丙","137 张三","9999999999999999999999 丁","未编号"};
+                      string[] expected={"9999999999999999999999 丁","137 张三","136 丙","135 乙","10 李四","2 A","002 B","001 甲","未编号"};
                       if(!app.list.Items.Cast<string>().SequenceEqual(expected))return 68;
                       app.notesRoot=Directory.CreateDirectory(Path.Combine(dir,"编号进度")).FullName;app.LoadNote();
                       app.ToggleUrgent("137 张三");app.ToggleUrgent("10 李四");
-                      if((string)app.list.Items[0]!="10 李四"||(string)app.list.Items[1]!="137 张三"||app.Current!="001 甲")return 69;
-                      app.search.Text="13";if(!app.list.Items.Cast<string>().SequenceEqual(new[]{"137 张三","135 乙","136 丙"}))return 70;
-                      app.ToggleUrgent("137 张三");if(app.list.SelectedIndex!=2||app.Current!="137 张三")return 71;
+                      if((string)app.list.Items[0]!="137 张三"||(string)app.list.Items[1]!="10 李四"||app.Current!="9999999999999999999999 丁")return 69;
+                      app.search.Text="13";if(!app.list.Items.Cast<string>().SequenceEqual(new[]{"137 张三","136 丙","135 乙"}))return 70;
+                      app.ToggleUrgent("137 张三");if(app.list.SelectedIndex!=0||app.Current!="137 张三")return 71;
                       app.ChangeName("137 张三","130 张三");app.Reload("130 张三",null);if(app.list.SelectedIndex!=4||app.Current!="130 张三")return 72;
                   }
+                  using(var app=new Register(new Store(orderRoot))){app.search.Text="";if(app.list.Items.Cast<string>().Where(x=>Char.IsDigit(x[0])).Last()!="001 甲")return 73;}
                   Directory.Delete(dir,true);return 0;
               }
               [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
@@ -888,6 +889,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v4.9-Windows-x64
+          name: Zhihui-v4.10-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
