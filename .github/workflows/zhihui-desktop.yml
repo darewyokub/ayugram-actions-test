@@ -58,7 +58,7 @@ jobs:
                   if(!File.Exists(path))return;
                   Original=File.ReadAllText(path,Store.UTF);
                   var m=Regex.Match(Original,@"\A状态：(未处理|等待中|已处理)\r?\n数据：([\s\S]*)\z");
-                  if(!m.Success)throw new IOException("数据格式有误，未覆盖："+path);
+                  if(!m.Success)return;
                   State=m.Groups[1].Value;Value=m.Groups[2].Value;
               }
               public void Save(){string s=Encode();Store.Put(FileName,s,Original);Original=s;}
@@ -115,7 +115,7 @@ jobs:
                   var paths=new List<string[]>();
                   foreach(string person in People){
                       string from=Path.Combine(Root,person,old),to=Path.Combine(Root,person,name);
-                      if(!Directory.Exists(from)||!File.Exists(Path.Combine(from,"数据.txt")))throw new IOException("原行文件不完整，未改名："+from);
+                      if(!Directory.Exists(from))throw new IOException("原行文件不完整，未改名："+from);
                       if(File.Exists(to)||Directory.Exists(to))throw new IOException("目标名称已存在，未覆盖："+to);
                       if((File.GetAttributes(from)&FileAttributes.ReparsePoint)!=0)throw new IOException("无法重命名链接目录："+from);
                       paths.Add(new[]{from,to});
@@ -170,7 +170,22 @@ jobs:
               }
               public string Folder(string p,string g,string sub){return Path.Combine(Root,p,g,sub);}
               public string PathOf(string p,string g,string sub){return Path.Combine(Folder(p,g,sub),"数据.txt");}
-              public void Init(string p,string g,string sub){var r=new Record(PathOf(p,g,sub));if(r.Original==null)r.Save();}
+              public int CleanDefaults(){
+                  int skipped=0;
+                  foreach(string person in People){
+                      foreach(var g in Groups)foreach(string sub in new[]{""}.Concat(g.Children)){
+                          string f=PathOf(person,g.Name,sub);if(!File.Exists(f))continue;
+                          try{
+                              var attrs=FileAttributes.ReparsePoint;
+                              if((File.GetAttributes(Path.Combine(Root,person))&attrs)!=0||(File.GetAttributes(Path.Combine(Root,person,g.Name))&attrs)!=0||(File.GetAttributes(Path.GetDirectoryName(f))&attrs)!=0||(File.GetAttributes(f)&attrs)!=0)continue;
+                              if(new FileInfo(f).Length>80)continue;
+                              string text=File.ReadAllText(f,UTF);
+                              if(text=="状态：未处理\r\n数据："||text=="状态：未处理\n数据：")File.Delete(f);
+                          }catch(IOException){skipped++;}catch(UnauthorizedAccessException){skipped++;}
+                      }
+                  }return skipped;
+              }
+              public void Init(string p,string g,string sub){Directory.CreateDirectory(Folder(p,g,sub));}
               public void Add(string p){Unique(People,p);Directory.CreateDirectory(Path.Combine(Root,p));foreach(var g in Groups){Init(p,g.Name,"");}People.Add(p);Save();}
               public void AddGroup(string n){Unique(Groups.Select(x=>x.Name),n);foreach(var p in People)Init(p,n,"");Groups.Add(new Category{Name=n});Save();}
               public Category Sheet=new Category{Name="共用表头"};
@@ -221,7 +236,7 @@ jobs:
                   };
                   foreach(string person in People)foreach(var row in Groups){
                       string file=PathOf(person,row.Name,""),dir=Path.GetDirectoryName(file);
-                      if(!File.Exists(file))throw new IOException("原目录不完整："+file);
+                      if(!Directory.Exists(dir))throw new IOException("原目录不完整："+dir);
                       foreach(string id in Sheet.Columns){
                           string old;bool legacy=!names.TryGetValue(id,out old);
                           if(legacy)old="列-"+Key(row,id);
@@ -364,8 +379,89 @@ jobs:
                   box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   for(int i=0;i<c.Length;i++){box.RowStyles.Add(heights[i]==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));c[i].Dock=DockStyle.Fill;box.Controls.Add(c[i],0,i);}return box;
               }
-              Register(Store store){db=store;db.LoadSheet();
-                  Text="知会  4.4    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
+              readonly TextBox progress=new TextBox(),nextStep=new TextBox();
+              readonly System.Windows.Forms.Timer noteTimer=new System.Windows.Forms.Timer{Interval=400};
+              readonly ToolTip noteTip=new ToolTip();
+              readonly Label directoryLabel=new Label();
+              string notesRoot,loadedPerson,loadedText;
+              bool readingNote,notesChanged;
+              const string prefs=@"HKEY_CURRENT_USER\Software\ZhihuiDesktop\Progress";
+              static string Canon(string dir){return Path.GetFullPath(dir).TrimEnd('\\')+"\\";}
+              static void CheckNotes(Store data,string dir){
+                  if(!Directory.Exists(dir))throw new IOException("进度目录不可用，请重新选择。");
+                  string path=Canon(dir);
+                  if(Canon(data.Root).StartsWith(path,StringComparison.OrdinalIgnoreCase)||File.Exists(Path.Combine(dir,"知会清单.txt"))||data.People.Any(p=>path.StartsWith(Canon(Path.Combine(data.Root,p)),StringComparison.OrdinalIgnoreCase)))throw new IOException("请选择独立的进度文件夹，不能与表格目录相同或位于人员文件夹内。");
+              }
+              string NoteFile(string person){return Path.Combine(notesRoot,person+".txt");}
+              bool FlushNote(){
+                  noteTimer.Stop();if(!notesChanged)return true;
+                  try{
+                      if(String.IsNullOrEmpty(loadedPerson)||String.IsNullOrEmpty(notesRoot)||!Directory.Exists(notesRoot))throw new IOException("进度目录不可用");
+                      string text="处理进度："+progress.Text+"\r\n下一步："+nextStep.Text;
+                      Store.Put(NoteFile(loadedPerson),text,loadedText);loadedText=text;notesChanged=false;
+                      directoryLabel.Text="进度已保存";return true;
+                  }catch(Exception e){directoryLabel.Text="保存失败";status.Text="进度未保存 · "+e.Message;if(testing)throw;return false;}
+              }
+              void LoadNote(){
+                  if(!FlushNote())return;
+                  readingNote=true;try{
+                      progress.Clear();nextStep.Clear();progress.Enabled=nextStep.Enabled=false;loadedPerson=Current;loadedText=null;
+                      if(String.IsNullOrEmpty(notesRoot)){directoryLabel.Text="请选目录";return;}
+                      if(Current==null){directoryLabel.Text="未选人员";return;}
+                      if(!Directory.Exists(notesRoot))throw new IOException("进度目录不可用，请重新选择");
+                      string file=NoteFile(Current);
+                      if(File.Exists(file)){
+                          loadedText=File.ReadAllText(file,Store.UTF);var match=Regex.Match(loadedText,@"\A处理进度：([^\r\n]*)\r?\n下一步：([^\r\n]*)\r?\n?\z");
+                          if(!match.Success)throw new IOException("存在其他同名文件，未覆盖："+file);
+                          progress.Text=match.Groups[1].Value;nextStep.Text=match.Groups[2].Value;
+                          progress.Select(0,0);nextStep.Select(0,0);
+                      }
+                      progress.Enabled=nextStep.Enabled=true;directoryLabel.Text=loadedText==null?"自动保存":"进度已保存";
+                  }catch(Exception ex){directoryLabel.Text="读取失败";status.Text=ex.Message;if(testing)throw;}
+                  finally{readingNote=false;}
+              }
+              void SelectNotes(){
+                  if(!FlushNote())return;
+                  using(var d=new FolderBrowserDialog{Description="请选择独立的进度文件夹。每个人单独保存为 TXT，切换目录不会移动旧记录。",SelectedPath=notesRoot??""}){
+                      if(d.ShowDialog(this)!=DialogResult.OK)return;
+                      CheckNotes(db,d.SelectedPath);notesRoot=d.SelectedPath;
+                      noteTip.SetToolTip(directoryLabel,notesRoot);LoadNote();
+                      if(!testing)Microsoft.Win32.Registry.SetValue(prefs,Canon(db.Root),notesRoot);
+                  }
+              }
+              void ResetNotes(){
+                  notesRoot=null;loadedPerson=null;loadedText=null;
+                  if(!testing)try{var path=Microsoft.Win32.Registry.GetValue(prefs,Canon(db.Root),null) as string;if(!String.IsNullOrEmpty(path)){CheckNotes(db,path);notesRoot=path;}}catch(Exception){notesRoot=null;}
+                  noteTip.SetToolTip(directoryLabel,notesRoot??"请点击进度目录");
+              }
+              void ChangeName(string oldName,string newName){
+                  if(!FlushNote()||oldName==newName)return;
+                  Store.Check(newName);if(notesRoot==null){db.Rename(oldName,newName);return;}
+                  CheckNotes(db,notesRoot);
+                  if(Canon(notesRoot).StartsWith(Canon(Path.Combine(db.Root,newName)),StringComparison.OrdinalIgnoreCase))throw new IOException("人员文件夹不能与进度目录重叠");
+                  string from=NoteFile(oldName),to=NoteFile(newName);
+                  if(File.Exists(to)||Directory.Exists(to))throw new IOException("已存在同名进度文件，未覆盖");
+                  bool move=File.Exists(from);if(move){if(loadedText==null||File.ReadAllText(from,Store.UTF)!=loadedText)throw new IOException("请先检查现有进度文件");File.Move(from,to);}
+                  try{db.Rename(oldName,newName);}catch{if(move)File.Move(to,from);throw;}
+              }
+              Control NoteBox(){
+                  var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=2,BackColor=Color.FromArgb(224,241,241),Padding=new Padding(3),Margin=new Padding(0),BorderStyle=BorderStyle.FixedSingle};
+                  panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,76));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,96));
+                  for(int i=0;i<2;i++){
+                      panel.RowStyles.Add(new RowStyle(SizeType.Percent,50));var box=i==0?progress:nextStep;
+                      panel.Controls.Add(new Label{Text=i==0?"处理进度":"下一步",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.FromArgb(10,77,85)},0,i);
+                      box.Dock=DockStyle.Fill;box.Margin=new Padding(1);box.BorderStyle=BorderStyle.FixedSingle;box.BackColor=i==0?Color.White:Color.FromArgb(255,250,214);box.Enabled=false;
+                      box.TextChanged+=delegate{if(readingNote)return;notesChanged=true;directoryLabel.Text="正在编辑";noteTimer.Stop();noteTimer.Start();};
+                      box.Validating+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!FlushNote()){e.Cancel=true;MessageBox.Show(status.Text+"\n请检查目录，或复制内容后按 Esc 取消本次编辑。");}};
+                      box.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;if(FlushNote()&&sender==progress)nextStep.Focus();}else if(e.KeyCode==Keys.Escape&&notesChanged){e.SuppressKeyPress=true;notesChanged=false;LoadNote();}};
+                      panel.Controls.Add(box,1,i);
+                  }
+                  var choose=Btn("进度目录",SelectNotes);choose.AutoSize=false;choose.Dock=DockStyle.Fill;choose.Margin=new Padding(3,0,1,0);choose.Padding=Padding.Empty;panel.Controls.Add(choose,2,0);
+                  directoryLabel.TextAlign=ContentAlignment.MiddleCenter;directoryLabel.Dock=DockStyle.Fill;directoryLabel.Font=new Font(Font.FontFamily,9);panel.Controls.Add(directoryLabel,2,1);
+                  noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
+              }
+              Register(Store store){db=store;db.LoadSheet();ResetNotes();
+                  Text="知会  4.5    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -373,11 +469,15 @@ jobs:
                   title.TextAlign=status.TextAlign=ContentAlignment.MiddleCenter;
                   list.IntegralHeight=false;list.HorizontalScrollbar=true;list.BorderStyle=BorderStyle.FixedSingle;
                   location.AutoSize=true;location.Margin=new Padding(10,9,0,0);location.UseMnemonic=false;
-                  var top=Bar(Btn("切换数据目录",Switch),Btn("打开目录",()=>Open(db.Root)),Btn("导出 CSV",Export),title,location);
-                  top.Margin=new Padding(0);Controls.Add(Stack(new[]{46,0},top,layout));
+                  var top=Bar(Btn("切换数据目录",Switch),Btn("打开目录",()=>Open(db.Root)),Btn("导出 CSV",Export),title);
+                  top.Margin=new Padding(0);location.AutoSize=false;location.AutoEllipsis=true;location.Margin=new Padding(5,0,0,0);location.ForeColor=Color.SlateGray;
+                  var banner=new TableLayoutPanel{ColumnCount=2,RowCount=1,Margin=new Padding(0)};
+                  banner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,555));banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));banner.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                  banner.Controls.Add(Stack(new[]{44,0},top,location),0,0);banner.Controls.Add(NoteBox(),1,0);
+                  Controls.Add(Stack(new[]{68,0},banner,layout));
                   var peopleBox=Stack(new[]{49,26,36,0},Bar(Btn("＋ 人员",AddPerson),Btn("改名",RenamePerson),Btn("移除",()=>Remove(0))),new Label{Text="搜索编号或姓名",TextAlign=ContentAlignment.MiddleCenter},search,list);
                   layout.Controls.Add(peopleBox,0,0);
-                  title.Width=245;title.Height=34;title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=true;title.UseMnemonic=false;
+                  title.Width=218;title.Height=34;title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.ForeColor=Color.FromArgb(26,62,90);title.AutoEllipsis=true;title.UseMnemonic=false;
                   var actions=Bar(Btn("添加行",AddGroup),Btn("编辑行名",EditRow),Btn("移除行",()=>Remove(1)),Btn("↑ 上移",()=>MoveRow(-1)),Btn("↓ 下移",()=>MoveRow(1)),Btn("＋ 添加列",AddColumn),Btn("管理列",Manage),Btn("人员文件夹",()=>{if(Current!=null)Open(Path.Combine(db.Root,Current));}));
                   actions.Margin=new Padding(0);
                   status.ForeColor=Color.Teal;status.AutoEllipsis=true;status.UseMnemonic=false;
@@ -427,8 +527,10 @@ jobs:
                       menu.Show(System.Windows.Forms.Cursor.Position);
                   };
                   grid.CellValidating+=delegate(object sender,DataGridViewCellValidatingEventArgs e){if(busy||e.RowIndex<0||e.ColumnIndex<1)return;try{WriteCell(grid.Rows[e.RowIndex].Cells[e.ColumnIndex],Convert.ToString(e.FormattedValue));}catch(Exception ex){e.Cancel=true;Error(ex);}};
-                  list.SelectedIndexChanged+=delegate{ShowRows();};search.TextChanged+=delegate{if(!busy)RefreshList(Current);};
+                  list.SelectedIndexChanged+=delegate{if(busy)return;if(!FlushNote()){busy=true;list.SelectedItem=loadedPerson;busy=false;return;}ShowRows();LoadNote();};search.TextChanged+=delegate{if(!busy)RefreshList(Current);};
                   Reload(null,null);
+                  Shown+=delegate{if(!testing&&notesRoot==null)try{SelectNotes();}catch(Exception ex){Error(ex);}};
+                  int skipped=db.CleanDefaults();if(skipped>0)status.Text="有 "+skipped+" 个旧文件暂时无法检查或清理。";
               }
               class Entry {public string File,Text,StateFile,Raw; public string Dir;public string[] Files=new string[0];}
               static readonly string[] Formats=".jpg .jpeg .jfif .png .bmp .gif .webp .tif .tiff .heic .avif .pdf .txt .csv .docx .xlsx .pptx .doc .xls .ppt .odt .ods .odp .mp3 .wav .mp4 .mov .m4a .zip .7z .rar".Split(' ');
@@ -489,7 +591,7 @@ jobs:
                   foreach(DataGridViewColumn c in grid.Columns){c.SortMode=DataGridViewColumnSortMode.NotSortable;if(Group.Widths.TryGetValue(c.Index.ToString(),out d))c.Width=d;}
                   if(Current==null)return;
                   foreach(var g in db.Groups.OrderByDescending(x=>x.Pinned)){
-                      string path=db.PathOf(Current,g.Name,"");var r=new Record(path);if(r.Original==null)throw new IOException("数据文件缺失："+path);
+                      string path=db.PathOf(Current,g.Name,"");var r=new Record(path);if(!Directory.Exists(Path.GetDirectoryName(path)))throw new IOException("行目录缺失："+Path.GetDirectoryName(path));
                       var row=grid.Rows[grid.Rows.Add()];row.Tag=g;row.Cells[0].Value=g.ToString();LoadCell(row.Cells[0],path,"分类",r);
                       for(int i=0;i<Group.Columns.Count;i++)LoadCell(row.Cells[i+1],path,"列-"+db.Key(g,Group.Columns[i]),r);
                       if(Group.Heights.TryGetValue(g.Name,out d))row.Height=Math.Max(row.MinimumHeight,d);FitRow(row);
@@ -499,8 +601,8 @@ jobs:
               void Reload(string person,Category ignored){busy=true;location.Text="数据目录    "+db.Root;search.Clear();busy=false;RefreshList(person);}
               void Pin(Category g){Change(()=>{g.Pinned=!g.Pinned;db.SaveSettings();},Current,null);}
               static void Open(string path){if(!Directory.Exists(path))throw new IOException("文件夹不存在");System.Diagnostics.Process.Start("explorer.exe","\""+path+"\"");}
-              void Switch(){string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;Reload(null,null);}
-              void RenamePerson(){string p=Current;if(p==null)throw new IOException("请先选择人员");string n=Ask("编辑人员名称","更改编号和姓名，同时重命名人员文件夹",p);if(n==null)return;n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>db.Rename(p,n),n,Group);}
+              void Switch(){if(!FlushNote())return;string path=Choose(db.Root);if(path==null)return;var next=new Store(path);next.LoadSheet();db=next;ResetNotes();Reload(null,null);int skipped=db.CleanDefaults();if(skipped>0)status.Text="部分旧文件无法清理";if(notesRoot==null)SelectNotes();}
+              void RenamePerson(){string p=Current;if(p==null)throw new IOException("请先选择人员");string n=Ask("编辑人员名称","更改编号和姓名，同时重命名人员文件夹",p);if(n==null)return;n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>ChangeName(p,n),n,Group);}
               void AddColumn(){var g=Group;EditHeader(g,g.Columns.Count);}
               void EditHeader(Category g,int i){string old=i<g.Columns.Count?g.LabelFor(g.Columns[i]):"";string n=Ask("自定义表头 · "+g.Name,"输入列名，所有行共用表头",old);if(n==null||old==n)return;Change(()=>{g.NameColumn(i,n);db.ApplyNames();},Current,g);}
               void Manage(){var g=Group;using(var d=new Form{Text="管理列 · "+g.Name,Font=Font,ClientSize=new Size(435,360),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(12)}){
@@ -508,12 +610,12 @@ jobs:
                   Action<int> move=delta=>{int i=items.SelectedIndex,j=i+delta;if(i<0||j<0||j>=cols.Count)return;string key=cols[i];cols.RemoveAt(i);cols.Insert(j,key);sync(j);};
                   var ok=Btn("保存",delegate{});ok.DialogResult=DialogResult.OK;d.Controls.Add(Stack(new[]{56,0,58},new Label{Text="自定义列从左到右排列。移除只隐藏该列，原有文件保留。"},items,Bar(Btn("上移",()=>move(-1)),Btn("下移",()=>move(1)),Btn("移除列",()=>{int i=items.SelectedIndex;if(i>=0){cols.RemoveAt(i);sync(i);}}),ok)));
                   if(d.ShowDialog(this)==DialogResult.OK)Change(()=>{g.Columns=cols;db.ApplyNames();},Current,g);}}
-              void RefreshList(string p){busy=true;list.BeginUpdate();list.Items.Clear();foreach(var n in db.People)if(n.Replace(" ","").Contains(search.Text.Trim().Replace(" ","")))list.Items.Add(n);if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));list.EndUpdate();busy=false;ShowRows();}
+              void RefreshList(string p){busy=true;list.BeginUpdate();list.Items.Clear();foreach(var n in db.People)if(n.Replace(" ","").Contains(search.Text.Trim().Replace(" ","")))list.Items.Add(n);if(list.Items.Count>0)list.SelectedIndex=p==null?0:Math.Max(0,list.Items.IndexOf(p));list.EndUpdate();busy=false;ShowRows();LoadNote();}
               string Ask(string caption,string label,string initial=""){using(var d=new Form{Text=caption,Font=Font,ClientSize=new Size(460,155),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Padding=new Padding(12)}){
                   var input=new TextBox{TextAlign=HorizontalAlignment.Center,MaxLength=60,Text=initial};var ok=Btn("确定",delegate{});ok.DialogResult=DialogResult.OK;var cancel=Btn("取消",delegate{});cancel.DialogResult=DialogResult.Cancel;
                   d.Controls.Add(Stack(new[]{35,42,0},new Label{Text=label},input,Bar(ok,cancel)));d.AcceptButton=ok;d.CancelButton=cancel;return d.ShowDialog(this)==DialogResult.OK?input.Text.Trim():null;}}
-              void Change(Action a,string p,Category g){try{a();Reload(p,g);}catch{db=new Store(db.Root);db.LoadSheet();Reload(p,null);throw;}}
-              void AddPerson(){string n=Ask("添加人员","输入编号和姓名，例如 137 张三（用空格分隔）");if(n!=null){n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Change(()=>db.Add(n),n,Group);}}
+              void Change(Action a,string p,Category g){if(!FlushNote())return;try{a();Reload(p,g);}catch{db=new Store(db.Root);db.LoadSheet();Reload(p,null);throw;}}
+              void AddPerson(){string n=Ask("添加人员","输入编号和姓名，例如 137 张三（用空格分隔）");if(n!=null){n=Regex.Replace(n,@"^(\d+)(?=[^\d\s])","$1 ");Store.Check(n);if(notesRoot!=null&&Canon(notesRoot).StartsWith(Canon(Path.Combine(db.Root,n)),StringComparison.OrdinalIgnoreCase))throw new IOException("人员文件夹不能与进度目录重叠");Change(()=>db.Add(n),n,Group);}}
               void AddGroup(){string n=Ask("添加行","行名称（同步至所有人员）");if(n!=null){Change(()=>db.AddGroup(n),Current,null);}}
               void Remove(int kind){var g=grid.CurrentRow==null?null:grid.CurrentRow.Tag as Category;string n=kind==0?Current:g==null?null:g.Name;
                   if(String.IsNullOrEmpty(n))throw new IOException("请先选中要移除的人员或项目");
@@ -547,7 +649,7 @@ jobs:
                   try{db.RenameRow(original,"父亲");return 14;}catch(IOException){}
                   if(!Directory.Exists(Path.Combine(dir,"137 张三","爸")))return 15;
                   Directory.Delete(occupied);db.RenameRow(original,"父亲");
-                  foreach(string person in db.People)if(!File.Exists(db.PathOf(person,"父亲",""))||Directory.Exists(Path.Combine(dir,person,"爸")))return 16;
+                  foreach(string person in db.People)if(!Directory.Exists(db.Folder(person,"父亲",""))||Directory.Exists(Path.Combine(dir,person,"爸")))return 16;
                   db.Groups[0].Pinned=true;db.SaveSettings();db.RenameRow(db.Groups[0],"母亲");
                   db.Rename("137 张三","137 张小三");
                   using(var app=new Register(new Store(dir))){var row=app.grid.Rows[1];if(app.Current!="137 张小三"||row.Cells[1].Style.BackColor!=Record.Colors[1]||row.Cells[2].Style.BackColor!=Record.Colors[2]||(string)row.Cells[1].Value!="00137")return 6;
@@ -566,7 +668,7 @@ jobs:
                       app.Close();
                   }
                   using(var app=new Register(new Store(dir))){var row=app.grid.Rows[1];if((string)row.Cells[1].Value!=numbers||row.Height<5*app.grid.Font.Height+24||((Entry)row.Cells[1].Tag).Files.Length!=2)return 26;}
-                  if(!File.Exists(db.PathOf("137 张小三","父亲","旧项目")))return 9;
+                  if(!Directory.Exists(db.Folder("137 张小三","父亲","旧项目")))return 9;
                   string p=Path.Combine(dir,"137 张小三","父亲");
                   if(File.ReadAllText(Path.Combine(p,"手机号.txt"))!=numbers)return 31;
                   var check=new Store(dir);check.LoadSheet();check.Sheet.NameColumn(0,"电话");check.ApplyNames();
@@ -583,6 +685,29 @@ jobs:
                   if(File.ReadAllText(Path.Combine(root,"手机.txt"))!="重复"||!File.Exists(Path.Combine(root,key+".txt")))return 34;
                   File.Delete(Path.Combine(root,"手机.txt"));
                   using(var app=new Register(new Store(folder))){var cell=app.grid.Rows[0].Cells[1];if((string)cell.Value!=numbers||cell.Style.BackColor!=Record.Colors[1]||((Entry)cell.Tag).Files.Length!=1||!File.Exists(Path.Combine(root,"手机.txt")))return 35;}
+                  string testRoot=Directory.CreateDirectory(Path.Combine(dir,"测试表格")).FullName;
+                  string notes=Directory.CreateDirectory(Path.Combine(dir,"独立进度")).FullName;
+                  var sample=new Store(testRoot);sample.Add("137 张三");sample.Add("136 李四");sample.AddGroup("爸");sample.AddGroup("妈");
+                  if(File.Exists(sample.PathOf("137 张三","爸","")))return 40;
+                  sample.Groups[0].Children.Add("旧项");sample.Init("137 张三","爸","旧项");sample.Save();
+                  File.WriteAllText(sample.PathOf("137 张三","爸",""),"状态：未处理\r\n数据：",Store.UTF);
+                  File.WriteAllText(sample.PathOf("137 张三","爸","旧项"),"状态：未处理\n数据：",Store.UTF);
+                  File.WriteAllText(sample.PathOf("137 张三","妈",""),"状态：未处理\r\n数据：重要记录",Store.UTF);
+                  File.WriteAllText(sample.PathOf("136 李四","妈",""),"状态：已处理\r\n数据：",Store.UTF);
+                  try{CheckNotes(sample,testRoot);return 41;}catch(IOException){}
+                  try{CheckNotes(sample,Path.Combine(testRoot,"137 张三"));return 42;}catch(IOException){}
+                  CheckNotes(sample,notes);
+                  using(var app=new Register(sample)){
+                      if(File.Exists(sample.PathOf("137 张三","爸",""))||File.Exists(sample.PathOf("137 张三","爸","旧项")))return 43;
+                      if(!File.ReadAllText(sample.PathOf("137 张三","妈","")).EndsWith("重要记录")||!File.Exists(sample.PathOf("136 李四","妈","")))return 44;
+                      app.notesRoot=notes;app.LoadNote();app.progress.Text="已打电话";app.nextStep.Text="明天补发资料";app.list.SelectedIndex=1;
+                      if(app.progress.Text!=""||app.nextStep.Text!=""||!File.Exists(Path.Combine(notes,"137 张三.txt")))return 45;
+                      app.progress.Text="待联系";app.nextStep.Text="周五回访";app.list.SelectedIndex=0;
+                      if(app.nextStep.Text!="明天补发资料"||app.progress.Text!="已打电话")return 46;
+                      app.ChangeName("137 张三","137 张小三");app.Reload("137 张小三",null);
+                      if(app.progress.Text!="已打电话"||File.Exists(Path.Combine(notes,"137 张三.txt")))return 47;
+                  }
+                  using(var app=new Register(new Store(testRoot))){app.notesRoot=notes;app.LoadNote();if(app.nextStep.Text!="明天补发资料")return 48;app.list.SelectedIndex=1;if(app.nextStep.Text!="周五回访")return 49;}
                   Directory.Delete(dir,true);return 0;
               }
               [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
@@ -605,6 +730,6 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v4.4-Windows-x64
+          name: Zhihui-v4.5-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
