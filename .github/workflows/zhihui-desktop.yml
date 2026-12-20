@@ -647,7 +647,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  6.3 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
+                  Text="知会  6.3.1 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -808,6 +808,45 @@ jobs:
                   public static string Filter(string value){return String.Join(Environment.NewLine,value.Normalize(NormalizationForm.FormKC).Split('\n').Select(x=>Regex.Replace(x,@"[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]","")).Where(x=>x.Length>0));}
                   public static string Read(Bitmap image){lock(gate){
                       string models=Path.Combine(Folder,"tessdata");
+                      if(!Directory.Exists(Folder))throw new IOException("请把识字包中的 OCR 文件夹解压到此处\n"+Folder);
+                      foreach(var lang in new[]{"chi_sim","eng"}){
+                          string path=Path.Combine(models,lang+".traineddata");
+                          if(!File.Exists(path))throw new IOException("找不到识字模型，请重新解压识字包。\n"+path);
+                          using(var stream=File.OpenRead(path))using(var sha=System.Security.Cryptography.SHA256.Create()){
+                              string expected=lang=="chi_sim"?"a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730":"7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2";
+                              if(!String.Equals(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-",""),expected,StringComparison.OrdinalIgnoreCase))throw new IOException("模型已损坏或版本不匹配，请重新解压配套识字包。\n"+path);
+                          }
+                      }
+                      var start=new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath,"--read-image"){
+                          UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Folder,RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
+                      };
+                      start.EnvironmentVariables.Remove("TESSDATA_PREFIX");
+                      using(var p=System.Diagnostics.Process.Start(start)){
+                          var response=p.StandardOutput.ReadToEndAsync();
+                          try{
+                              using(var buffer=new MemoryStream()){
+                                  image.Save(buffer,System.Drawing.Imaging.ImageFormat.Bmp);buffer.Position=0;
+                                  buffer.CopyTo(p.StandardInput.BaseStream);p.StandardInput.Close();
+                              }
+                              if(!p.WaitForExit(120000))throw new IOException("识字超时，请尝试较小的图片。");
+                              string result=response.GetAwaiter().GetResult();
+                              if(p.ExitCode!=0)throw new IOException(result.Length>0?result:"识字进程异常退出，错误码 "+p.ExitCode);
+                              return result;
+                          }finally{if(!p.HasExited)p.Kill();}
+                      }
+                  }}
+                  public static int Worker(){
+                      using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+                          try{
+                              using(var input=Console.OpenStandardInput())using(var bytes=new MemoryStream()){
+                                  input.CopyTo(bytes);bytes.Position=0;
+                                  using(var image=new Bitmap(bytes))output.Write(Recognize(image));
+                              }return 0;
+                          }catch(Exception e){output.Write(e.Message);return 1;}
+                      }
+                  }
+                  static string Recognize(Bitmap image){lock(gate){
+                      string models=Path.Combine(Folder,"tessdata");
                       if(!ready){
                           string[] libs={"leptonica-1.82.0.dll",Engine};
                           if(libs.Any(x=>!File.Exists(Path.Combine(Folder,x)))||new[]{"chi_sim","eng"}.Any(x=>!File.Exists(Path.Combine(models,x+".traineddata"))))throw new IOException("请解压离线识字包，把 OCR 文件夹放到 Zhihui.exe 旁边，再点击图片识字。");
@@ -816,7 +855,7 @@ jobs:
                       }
                       IntPtr api=TessBaseAPICreate();if(api==IntPtr.Zero)throw new IOException("识字引擎启动失败");
                       try{
-                          if(TessBaseAPIInit3(api,Encoding.UTF8.GetBytes(models+"\0"),"chi_sim+eng")!=0)throw new IOException("无法读取识字模型，请检查 OCR 文件夹。");
+                          if(TessBaseAPIInit3(api,Encoding.ASCII.GetBytes("./tessdata/\0"),"chi_sim+eng")!=0)throw new IOException("模型文件校验已通过，但引擎初始化失败。请重新解压配套 DLL。\n"+Folder+"");
                           var bits=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format24bppRgb);
                           try{TessBaseAPISetImage(api,bits.Scan0,image.Width,image.Height,3,bits.Stride);}finally{image.UnlockBits(bits);}
                           IntPtr text=TessBaseAPIGetUTF8Text(api);if(text==IntPtr.Zero)throw new IOException("未识别到文字");
@@ -1529,7 +1568,7 @@ jobs:
                   settings6=null;
                   CheckPreview(dir);Directory.Delete(dir,true);return 0;
               }
-              [STAThread] static int Main(string[] args){testing=args.Contains("--test")||args.Contains("--ocr");try{if(args.Contains("--ocr"))return CheckReader();
+              [STAThread] static int Main(string[] args){if(args.Length==1&&args[0]=="--read-image")return Reader.Worker();testing=args.Contains("--test")||args.Contains("--ocr");try{if(args.Contains("--ocr"))return CheckReader();
                   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(testing)return Test();
                   bool first;using(var mutex=new Mutex(true,"ZhihuiDesktopRegisterV2",out first)){if(!first){MessageBox.Show("登记表已经打开");return 0;}
                   settings6=new PortableSettings(Application.StartupPath);string root=settings6.Root;
@@ -1558,7 +1597,7 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v6.3-Portable-Windows-x64
+          name: Zhihui-v6.3.1-Portable-Windows-x64
           path: Zhihui.exe
           if-no-files-found: error
       - name: Assemble optional offline OCR and recognize test image
@@ -1579,6 +1618,13 @@ jobs:
           $p = Start-Process .\Zhihui.exe -ArgumentList '--ocr' -PassThru -Wait
           if (Test-Path test-error.txt) { Get-Content test-error.txt }
           if ($p.ExitCode -ne 0) { throw "OCR test error $($p.ExitCode)" }
+          $folder = '知会 中文路径 137 张三'
+          New-Item -Type Directory $folder
+          Copy-Item Zhihui.exe $folder
+          Copy-Item OCR $folder -Recurse
+          $env:TESSDATA_PREFIX = 'Z:\not-present'
+          $p = Start-Process (Join-Path $folder Zhihui.exe) -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--ocr' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP/test-error.txt"; throw 'Unicode OCR failed' }
           New-Item -Type Directory bundle
           Move-Item OCR bundle/
       - uses: actions/upload-artifact@v6
