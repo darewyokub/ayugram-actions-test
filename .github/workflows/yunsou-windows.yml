@@ -28,7 +28,7 @@ jobs:
           using System.Globalization;
           using System.Runtime.InteropServices;
           [assembly:System.Reflection.AssemblyTitle("云搜人脸识别")]
-          [assembly:System.Reflection.AssemblyVersion("1.6.0.0")]
+          [assembly:System.Reflection.AssemblyVersion("1.7.0.0")]
           public class Options {
            public int Playback=0,Seconds=0;
            public string Name="张三",Number="";
@@ -48,8 +48,8 @@ jobs:
            static readonly Color bg=C(0x040411),card=C(0x0b1021),dark=C(0x06091a),line=C(0x252e4d),aqua=C(0x55efed),white=C(0xe4f4ff),muted=C(0x91abc6);
            static Font F(float size,bool bold=false){return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
            static Button B(string text,bool strong=false){var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=strong?aqua:C(0x1b2041),ForeColor=strong?bg:white,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=strong?C(0x90fff0):C(0x36326a);return b;}
-           Button pick=B("＋   导入图片"),start=B("▶   开始识别",true),clear=B("清除"),settings=B("⚙   总设置"),phone=B("手机预览",true);
-           string DurationValue(){return ElapsedText(opt.Seconds>0?opt.Seconds:elapsedSeconds).Trim();}
+           Button pick=B("＋   导入图片"),start=B("▶   开始识别",true),clear=B("清除"),settings=B("⚙   总设置");
+           string DurationValue(Options data=null){data=data??opt;return data.Seconds==0&&!done?"—":ElapsedText(data.Seconds>0?data.Seconds:elapsedSeconds).Trim();}
            static TextBox Single(){return new TextBox{ReadOnly=true,AutoSize=false,Multiline=false,WordWrap=false,BackColor=dark,ForeColor=white,BorderStyle=BorderStyle.None,TabStop=false};}
            TextBox person=Single(),identifier=Single();readonly System.Collections.Generic.Dictionary<string,Font> fonts=new System.Collections.Generic.Dictionary<string,Font>();
            Font Cached(string face,float px,FontStyle style){px=Math.Max(1,(float)Math.Round(px*2)/2);string key=face+px.ToString(CultureInfo.InvariantCulture)+style;Font value;if(!fonts.TryGetValue(key,out value))fonts[key]=value=new Font(face,px,style,GraphicsUnit.Pixel);return value;}
@@ -62,15 +62,15 @@ jobs:
            Timer timer=new Timer{Interval=33};Stopwatch animation=Stopwatch.StartNew();Bitmap photo;bool done;float scale=1,ox,oy;Font ui,body;
            YunSou(bool test=false){Text="云搜人脸识别";BackColor=bg;DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.CenterScreen;AllowDrop=true;ResizeRedraw=true;
             isTest=test;if(!test)try{opt=Options.Load(config);}catch(Exception e){MessageBox.Show("设置无法读取，暂用默认值。\n"+e.Message);}
-            Controls.AddRange(new Control[]{pick,start,clear,settings,phone,output,badge,person,identifier});badge.Click+=delegate{EditPortrait();};UpdatePortrait();MinimumSize=new Size(850,590);var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(1180,area.Width-40),Math.Min(760,area.Height-65));Resize+=delegate{LayoutScene();};LayoutScene();
-            phone.Click+=delegate{PreviewMobile();};settings.Click+=delegate{Setup();};start.Click+=delegate{Toggle();};clear.Click+=delegate{SetPhoto(null);};
+            Controls.AddRange(new Control[]{pick,start,clear,settings,output,badge,person,identifier});badge.Click+=delegate{EditPortrait();};UpdatePortrait();MinimumSize=new Size(850,590);var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(1180,area.Width-40),Math.Min(760,area.Height-65));Resize+=delegate{LayoutScene();};LayoutScene();
+            settings.Click+=delegate{Setup();};start.Click+=delegate{Toggle();};clear.Click+=delegate{SetPhoto(null);};
             pick.Click+=delegate{using(var d=new OpenFileDialog{Title="导入本地照片",RestoreDirectory=true,Filter="图片文件|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff"})if(d.ShowDialog(this)==DialogResult.OK)OpenPhoto(d.FileName);};
             DragEnter+=(s,e)=>{e.Effect=!playing&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;};DragDrop+=(s,e)=>{var files=e.Data.GetData(DataFormats.FileDrop) as string[];if(!playing&&files!=null&&files.Length>0)OpenPhoto(files[0]);};
             timer.Tick+=delegate{if(WindowState==FormWindowState.Minimized)return;if(playing)Step(playback.Elapsed.TotalSeconds);else if(photo==null)Invalidate();};timer.Start();ResetScene();
            }
            void LayoutScene(){scale=Math.Min(ClientSize.Width/1120f,ClientSize.Height/720f);if(scale<=0){scale=1;return;}ox=(ClientSize.Width-1120*scale)/2;oy=(ClientSize.Height-720*scale)/2;
             ui=Cached("Microsoft YaHei UI",16*scale,FontStyle.Bold);body=Cached("Microsoft YaHei UI",15*scale,FontStyle.Regular);foreach(Control c in Controls)if(c!=person&&c!=identifier)c.Font=c==output?body:ui;
-            Place(phone,810,24,136,44);Place(settings,960,24,124,44);Place(pick,58,590,219,54);Place(start,292,590,343,54);Place(clear,556,118,79,31);Place(badge,714,414,93,124);Place(person,831,435,216,34);Place(identifier,831,502,216,32);Place(output,715,577,330,59);SizeFields();
+            Place(settings,960,24,124,44);Place(pick,58,590,219,54);Place(start,292,590,343,54);Place(clear,556,118,79,31);Place(badge,714,414,93,124);Place(person,831,435,216,34);Place(identifier,831,502,216,32);Place(output,715,577,330,59);SizeFields();
            }
            void Place(Control c,int x,int y,int w,int h){c.SetBounds((int)(ox+x*scale),(int)(oy+y*scale),(int)(w*scale),(int)(h*scale));}
            static byte[] CropPortrait(string file){
@@ -113,7 +113,7 @@ jobs:
            void ResetScene(){elapsedSeconds=0;playback.Reset();ratio=0;playing=done=false;Sync();}
            void Toggle(){if(photo==null)return;if(playing){ResetScene();return;}elapsedSeconds=0;done=opt.Playback==0;playing=!done;ratio=done?1:0;if(playing)playback.Restart();Sync();Refresh();}
            void Step(double elapsed){if(!playing)return;ratio=Math.Max(0,Math.Min(1,elapsed/opt.Playback));if(ratio>=1){elapsedSeconds=elapsed;playback.Reset();playing=false;done=true;Sync();}else Invalidate();}
-           void Sync(){phone.Enabled=done;start.Enabled=photo!=null;clear.Visible=photo!=null&&!playing;badge.Enabled=settings.Enabled=pick.Enabled=!playing;start.Text=playing?"■   停止":done?"↻   重新识别":"▶   开始识别";pick.Text=photo==null?"＋   导入图片":"更换图片";person.Visible=identifier.Visible=output.Visible=done;person.Text=done?(String.IsNullOrEmpty(opt.Name)?"—":opt.Name):"";identifier.Text=done?(String.IsNullOrEmpty(opt.Number)?"—":opt.Number):"";person.AccessibleName=opt.NameLabel;identifier.AccessibleName=opt.NumberLabel;output.AccessibleName=opt.DescLabel;output.Text=done?opt.Result(DurationValue()):"";SizeFields();output.ForeColor=white;output.SelectionStart=0;output.ScrollToCaret();Invalidate();}
+           void Sync(){start.Enabled=photo!=null;clear.Visible=photo!=null&&!playing;badge.Enabled=settings.Enabled=pick.Enabled=!playing;start.Text=playing?"■   停止":done?"↻   重新识别":"▶   开始识别";pick.Text=photo==null?"＋   导入图片":"更换图片";person.Visible=identifier.Visible=output.Visible=done;person.Text=done?(String.IsNullOrEmpty(opt.Name)?"—":opt.Name):"";identifier.Text=done?(String.IsNullOrEmpty(opt.Number)?"—":opt.Number):"";person.AccessibleName=opt.NameLabel;identifier.AccessibleName=opt.NumberLabel;output.AccessibleName=opt.DescLabel;output.Text=done?opt.Result(DurationValue()):"";SizeFields();output.ForeColor=white;output.SelectionStart=0;output.ScrollToCaret();Invalidate();}
            protected override void Dispose(bool disposing){if(disposing){timer.Dispose();if(badge.BackgroundImage!=null){badge.BackgroundImage.Dispose();badge.BackgroundImage=null;}if(photo!=null)photo.Dispose();}base.Dispose(disposing);if(disposing){foreach(Font f in fonts.Values)f.Dispose();fonts.Clear();}}
            static void T(Graphics g,string text,int x,int y,int w,int h,float size,Color color,bool bold=false,int align=0){using(var f=F(size,bold))using(var b=new SolidBrush(color))using(var sf=new StringFormat{Alignment=(StringAlignment)align,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})g.DrawString(text,f,b,new RectangleF(x,y,w,h),sf);}
            static void Box(Graphics g,int x,int y,int w,int h,Color c){using(var path=new GraphicsPath()){path.AddArc(x,y,24,24,180,90);path.AddArc(x+w-24,y,24,24,270,90);path.AddArc(x+w-24,y+h-24,24,24,0,90);path.AddArc(x,y+h-24,24,24,90,90);path.CloseFigure();using(var b=new SolidBrush(c))g.FillPath(b,path);using(var p=new Pen(line))g.DrawPath(p,path);}}
@@ -150,50 +150,55 @@ jobs:
             using(var p=new Pen(aqua,1.5f)){foreach(int d in new[]{-1,1}){g.DrawBezier(p,288+d*18,175,288+d*34,159,288+d*48,161,288+d*61,173);g.DrawEllipse(p,283+d*40,169,10,10);}g.DrawArc(p,261,236,54,14,5,170);g.DrawLines(p,new[]{new Point(273,219),new Point(288,225),new Point(303,219)});}
             T(g,"拖入照片",0,359,577,36,15,muted,false,1);
            }
-           string DurationLabel(){return opt.Seconds>0?"登记用时":"本次处理用时";}
+           string DurationLabel(Options data=null){return (data??opt).Seconds>0?"登记用时":"本次处理用时";}
            static void Contain(Graphics g,Image image,Rectangle rect){if(image==null)return;float factor=Math.Min((float)rect.Width/image.Width,(float)rect.Height/image.Height);float cw=image.Width*factor,ch=image.Height*factor;g.DrawImage(image,rect.X+(rect.Width-cw)/2,rect.Y+(rect.Height-ch)/2,cw,ch);}
            static int BlockHeight(Graphics g,string value,Font f,int width){return (int)Math.Ceiling(g.MeasureString(value,f,width).Height)+12;}
            static void Block(Graphics g,string value,Font f,int x,int y,int width,int h,Color color){using(var brush=new SolidBrush(color))g.DrawString(value,f,brush,new RectangleF(x,y,width,h));}
-           Bitmap MobileCard(){
-            string code=identifier.Text,desc=String.IsNullOrWhiteSpace(output.Text)?"—":output.Text;
+           Bitmap MobileCard(Options draft=null){
+            var data=draft??opt;data.Validate();string elapsed=DurationValue(data);
+            string displayName=String.IsNullOrWhiteSpace(data.Name)?"—":data.Name,code=String.IsNullOrWhiteSpace(data.Number)?"—":data.Number,desc=data.Result(elapsed);if(String.IsNullOrWhiteSpace(desc))desc="—";
             using(var nf=new Font("Consolas",60,FontStyle.Bold,GraphicsUnit.Pixel))using(var df=F(46))using(var nameFont=F(67,true)){
              int nameH,numberH,descH;
              using(var sample=new Bitmap(4,4))using(var measure=Graphics.FromImage(sample)){
-              nameH=Math.Max(98,BlockHeight(measure,person.Text,nameFont,570));numberH=Math.Max(94,BlockHeight(measure,code,nf,890));descH=Math.Max(105,BlockHeight(measure,desc,df,890));
+              nameH=Math.Max(98,BlockHeight(measure,displayName,nameFont,570));numberH=Math.Max(94,BlockHeight(measure,code,nf,890));descH=Math.Max(105,BlockHeight(measure,desc,df,890));
              }
-             int nY=1124+Math.Max(0,nameH-108),dY=nY+numberH+95,scoreY=dY+64+descH+56,height=Math.Max(1920,scoreY+366);
+             int nY=1385+Math.Max(0,nameH-108),dY=nY+numberH+95,height=Math.Max(1920,dY+64+descH+105);
              if(height>15000)throw new IOException("描述行数过多，请减少空行或分段保存。");
              var image=new Bitmap(1080,height,System.Drawing.Imaging.PixelFormat.Format24bppRgb);
              try{using(var g=Graphics.FromImage(image)){
               g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;g.InterpolationMode=InterpolationMode.HighQualityBicubic;
               using(var brush=new LinearGradientBrush(new Rectangle(0,0,1080,height),C(0x102545),bg,75f))g.FillRectangle(brush,0,0,1080,height);
               using(var pen=new Pen(aqua,7)){g.DrawPolygon(pen,new[]{new Point(95,55),new Point(137,79),new Point(137,125),new Point(95,149),new Point(53,125),new Point(53,79)});g.DrawLines(pen,new[]{new Point(69,88),new Point(95,103),new Point(121,88)});g.DrawLine(pen,95,103,95,131);}
-              T(g,"云搜人脸识别",169,47,575,105,58,white,true);T(g,"手动录入",758,58,265,87,40,aqua,true,2);
-              Box(g,54,200,972,585,dark);Contain(g,photo,new Rectangle(72,218,936,549));
-              using(var pen=new Pen(aqua,6))foreach(int x in new[]{83,997})foreach(int y in new[]{229,756}){g.DrawLine(pen,x,y,x+(x==83?54:-54),y);g.DrawLine(pen,x,y,x,y+(y==229?54:-54));}
-              Box(g,54,822,972,scoreY-858,card);
+              T(g,"云搜人脸识别",169,47,640,105,58,white,true);
+              using(var dot=new SolidBrush(done?aqua:muted))g.FillEllipse(dot,824,92,21,21);
+              T(g,done?"已完成":"待处理",854,59,168,83,42,done?aqua:muted,true,2);
+              Box(g,54,187,972,532,dark);if(photo!=null)Contain(g,photo,new Rectangle(72,203,936,500));else T(g,"请先导入照片",80,380,920,130,48,muted,false,1);
+              using(var pen=new Pen(aqua,6))foreach(int x in new[]{83,997})foreach(int y in new[]{215,690}){g.DrawLine(pen,x,y,x+(x==83?54:-54),y);g.DrawLine(pen,x,y,x,y+(y==215?54:-54));}
+              Box(g,54,753,972,300,C(0x10233a));
+              using(var brush=new LinearGradientBrush(new Rectangle(77,753,926,8),C(0x7867fe),aqua,0f))g.FillRectangle(brush,77,753,926,8);
+              T(g,"录入结果",96,775,306,65,41,white,true);T(g,"人工录入 · 未核验身份",393,775,589,65,38,muted,false,2);
+              using(var pen=new Pen(C(0x28455d),3)){g.DrawLine(pen,94,854,984,854);g.DrawLine(pen,425,876,425,1024);}
+              T(g,"匹配值",96,866,315,56,40,muted);T(g,data.Percent,92,918,321,103,67,aqua,true);
+              T(g,DurationLabel(data),464,866,523,56,40,muted);float sz=49;while(sz>30){using(var f=F(sz,true))if(g.MeasureString(elapsed,f).Width<515)break;sz-=1;}
+              T(g,elapsed,461,921,525,100,sz,white,true);
+              Box(g,54,1086,972,height-1140,card);
               bool portrait=badge.BackgroundImage!=null;
-              if(portrait)Contain(g,badge.BackgroundImage,new Rectangle(96,866,177,236));
-              int nameX=portrait?320:95;
-              T(g,opt.NameLabel,nameX,881,960-nameX,61,40,muted);Block(g,person.Text,nameFont,nameX,951,570,nameH,white);
+              if(portrait)Contain(g,badge.BackgroundImage,new Rectangle(96,1126,174,232));
+              int nameX=portrait?316:95;
+              T(g,data.NameLabel,nameX,1142,970-nameX,61,40,muted);Block(g,displayName,nameFont,nameX,1211,570,nameH,white);
               using(var pen=new Pen(line,3))g.DrawLine(pen,96,nY,984,nY);
-              T(g,opt.NumberLabel,95,nY+16,890,60,40,muted);Block(g,code,nf,95,nY+83,890,numberH,aqua);
-              T(g,opt.DescLabel,95,dY,890,58,40,muted);Block(g,desc,df,95,dY+64,890,descH,white);
-              Box(g,54,scoreY,972,210,C(0x10263b));using(var p=new Pen(C(0x275069),3))g.DrawLine(p,432,scoreY+36,432,scoreY+174);
-              T(g,"匹配值",96,scoreY+22,300,58,40,muted);T(g,opt.Percent,93,scoreY+80,322,101,64,aqua,true);
-              T(g,DurationLabel(),476,scoreY+22,500,58,40,muted);string elapsed=DurationValue();float sz=49;while(sz>31){using(var f=F(sz,true))if(g.MeasureString(elapsed,f).Width<500)break;sz-=1;}
-              T(g,elapsed,473,scoreY+80,510,101,sz,white,true);
-              T(g,"资料与匹配值由人工录入，未进行身份核验",38,scoreY+247,1004,78,40,muted,false,1);
+              T(g,data.NumberLabel,95,nY+16,890,60,40,muted);Block(g,code,nf,95,nY+83,890,numberH,aqua);
+              T(g,data.DescLabel,95,dY,890,58,40,muted);Block(g,desc,df,95,dY+64,890,descH,white);
              }return image;}catch{image.Dispose();throw;}
             }
            }
-           void PreviewMobile(){if(!done)return;try{using(var cardImage=MobileCard())using(var d=new Form{Text="手机预览",BackColor=bg,StartPosition=FormStartPosition.CenterParent,MinimumSize=new Size(340,460),ClientSize=new Size(456,Math.Min(855,Screen.FromControl(this).WorkingArea.Height-95))}){
+           void PreviewMobile(Form owner,Options draft){try{using(var cardImage=MobileCard(draft))using(var d=new Form{Text="手机预览",BackColor=bg,StartPosition=FormStartPosition.CenterParent,MinimumSize=new Size(340,460),ClientSize=new Size(456,Math.Min(855,Screen.FromControl(this).WorkingArea.Height-95))}){
             var pane=new Panel{AutoScroll=true,Dock=DockStyle.Fill,BackColor=bg};var pic=new PictureBox{Image=cardImage,SizeMode=PictureBoxSizeMode.StretchImage};pane.Controls.Add(pic);
             Action fit=()=>{int width=Math.Max(1,Math.Min(pane.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-4,680));pic.Size=new Size(width,(int)Math.Ceiling((double)cardImage.Height*width/cardImage.Width));pic.Left=Math.Max(0,(pane.ClientSize.Width-width-SystemInformation.VerticalScrollBarWidth)/2);};
             pane.Resize+=delegate{fit();};d.Shown+=delegate{fit();};var save=B("保存长图  PNG",true);save.Font=F(17,true);save.Height=54;save.Dock=DockStyle.Bottom;
             save.Click+=delegate{using(var file=new SaveFileDialog{Title="保存手机长图",Filter="PNG 图片|*.png",DefaultExt="png",AddExtension=true,FileName="云搜-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".png",RestoreDirectory=true})if(file.ShowDialog(d)==DialogResult.OK)try{cardImage.Save(file.FileName,System.Drawing.Imaging.ImageFormat.Png);}catch(Exception ex){MessageBox.Show(d,ex.Message,"保存失败");}};
-            d.Controls.Add(pane);d.Controls.Add(save);d.ShowDialog(this);
-           }}catch(Exception ex){MessageBox.Show(this,ex.Message,"手机预览");}}
+            d.Controls.Add(pane);d.Controls.Add(save);d.ShowDialog(owner);
+           }}catch(Exception ex){MessageBox.Show(owner,ex.Message,"手机预览");}}
            void Setup(){using(var d=new Form{Text="云搜人脸识别   /   总设置",StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ClientSize=new Size(480,540),MaximizeBox=false,MinimizeBox=false,BackColor=card,ForeColor=white,Font=F(15),AutoScaleMode=AutoScaleMode.None}){
             Action<string,int,int,int> label=(s,x,y,w)=>{var l=new Label{Text=s,ForeColor=muted};l.SetBounds(x,y,w,26);d.Controls.Add(l);};
             label("进度时长（秒，0 为立即完成）",24,16,240);label("匹配值（%）",275,16,175);
@@ -212,7 +217,7 @@ jobs:
             label("左栏改标签，右栏改内容。第三行支持换行。",24,395,430);
             label("匹配值与资料由你录入，不进行真实身份比对。",24,422,430);
             Func<Options> get=()=>new Options{Seconds=3600*(int)hours.Value+60*(int)minutes.Value+(int)seconds.Value,Playback=(int)play.Value,NameLabel=keyName.Text.Trim(),NumberLabel=keyNumber.Text.Trim(),DescLabel=keyDesc.Text.Trim(),Name=name.Text.Trim(),Number=number.Text.Trim(),Portrait=opt.Portrait,Score=rate.Value,Template=text.Text.Trim()};
-            var cancel=B("取消");cancel.DialogResult=DialogResult.Cancel;cancel.SetBounds(24,468,191,44);var save=B("保存设置",true);save.SetBounds(231,468,222,44);d.Controls.AddRange(new Control[]{cancel,save});d.CancelButton=cancel;
+            var cancel=B("取消");cancel.DialogResult=DialogResult.Cancel;cancel.SetBounds(24,468,100,44);var phone=B("手机预览");phone.SetBounds(135,468,149,44);phone.Click+=delegate{PreviewMobile(d,get());};var save=B("保存设置",true);save.SetBounds(295,468,160,44);d.Controls.AddRange(new Control[]{cancel,phone,save});d.CancelButton=cancel;
             save.Click+=delegate{try{var next=get();next.Save(config);opt=next;ResetScene();d.Close();}catch(Exception ex){MessageBox.Show(d,ex.Message,"无法保存设置");}};d.ShowDialog(this);
            }}
            static int Test(){string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"云搜测试 "+Guid.NewGuid().ToString("N"))).FullName;
@@ -223,16 +228,16 @@ jobs:
             var test=new Options{NameLabel="称呼",Seconds=7500,NumberLabel="员工编号",DescLabel="备注",Name="李四",Number="00123456789012345678",Portrait=CropPortrait(file),Score=97.56m,Template="联系人\r\n{编号} / {用时} / {匹配率}"};test.Save(cfg);File.Delete(file);app.opt=Options.Load(cfg);app.UpdatePortrait();if(app.badge.BackgroundImage==null||app.badge.BackgroundImage.Width!=360||app.badge.BackgroundImage.Height!=480||ElapsedText(0)!="不足 1 秒"||ElapsedText(7500).Trim()!="2 小时 5 分钟")return 11;
             app.Toggle();app.DrawToBitmap(canvas,app.ClientRectangle);
             if(!app.done||!app.output.Visible||!app.output.Text.Contains("00123456789012345678 / 2 小时 5 分钟 / 97.56%")||app.person.Text!="李四"||app.identifier.AccessibleName!="员工编号"||app.output.AccessibleName!="备注")return 3;
-            if(!app.phone.Enabled||app.DurationLabel()!="登记用时")return 28;
+            if(System.Linq.Enumerable.Any(System.Linq.Enumerable.Cast<Control>(app.Controls),c=>c.Text=="手机预览")||app.DurationLabel()!="登记用时")return 28;
             using(var probe=new Bitmap(1080,100))using(var g=Graphics.FromImage(probe))using(var f=new Font("Consolas",60,FontStyle.Bold,GraphicsUnit.Pixel))if(g.MeasureString(app.identifier.Text,f).Width>890)return 29;
-            string previous=app.output.Text;app.output.Text="技术服务部 · 项目协调";
+            var draft=new Options{Name=app.opt.Name,NumberLabel=app.opt.NumberLabel,Number=app.opt.Number,Seconds=7500,Score=app.opt.Score,Template="技术服务部 · 项目协调"};
             using(var fake=new Bitmap(540,720))using(var g=Graphics.FromImage(fake)){
              g.Clear(C(0x132d4b));using(var b=new SolidBrush(C(0x5b9ab2))){g.FillEllipse(b,141,111,258,276);g.FillEllipse(b,17,435,506,472);}
              var input=app.photo;var head=app.badge.BackgroundImage;app.photo=fake;app.badge.BackgroundImage=fake;
-             using(var snap=app.MobileCard()){if(snap.Width!=1080||snap.Height!=1920)return 30;snap.Save("YunSou-Mobile.png",System.Drawing.Imaging.ImageFormat.Png);}
+             using(var snap=app.MobileCard(draft)){if(snap.Width!=1080||snap.Height!=1920)return 30;snap.Save("YunSou-Mobile.png",System.Drawing.Imaging.ImageFormat.Png);}
              app.photo=input;app.badge.BackgroundImage=head;
             }
-            app.output.Text=new string('中',300);using(var longCard=app.MobileCard())if(longCard.Height<=1920)return 31;app.output.Text=previous;
+            draft.Template=new string('中',300);using(var longCard=app.MobileCard(draft))if(longCard.Height<=1920)return 31;if(app.opt.Template==draft.Template)return 32;
             foreach(int width in new[]{850,1000,1180}){
              app.ClientSize=new Size(width,Math.Min(760,width*720/1120));Application.DoEvents();app.DrawToBitmap(canvas,app.ClientRectangle);
              if(app.identifier.Text!="00123456789012345678"||app.identifier.Multiline||app.identifier.WordWrap||TextWidth(app.identifier)>app.identifier.ClientSize.Width-6||app.identifier.Bounds.IntersectsWith(app.badge.Bounds))return 20;
@@ -254,7 +259,7 @@ jobs:
           Get-FileHash YunSou.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: YunSou-v1.6-Windows-x64
+          name: YunSou-v1.7-Windows-x64
           path: YunSou.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
