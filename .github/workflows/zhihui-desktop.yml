@@ -15,6 +15,8 @@ jobs:
         run: |
           @'
           using System;
+          using System.Threading.Tasks;
+          using System.Runtime.InteropServices;
           using System.Xml;
           using System.Xml.Linq;
           using System.IO.Compression;
@@ -645,7 +647,7 @@ jobs:
                   noteTimer.Tick+=delegate{FlushNote();};FormClosing+=delegate(object sender,FormClosingEventArgs e){if(!FlushNote())e.Cancel=true;};Disposed+=delegate{noteTimer.Dispose();noteTip.Dispose();};return panel;
               }
               Register(Store store){db=store;db.LoadSheet();ResetNotes();
-                  Text="知会  6.2 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
+                  Text="知会  6.3 便携版    |    人员登记表";Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterScreen;InitFonts();
                   Size=new Size(1260,760);MinimumSize=new Size(1010,550);BackColor=Color.FromArgb(244,248,250);Padding=new Padding(8);
                   var layout=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                   search.TextAlign=HorizontalAlignment.Center;list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=32;
@@ -743,6 +745,14 @@ jobs:
                   menu.Items.Add("导入文件…",null,delegate{run(()=>ImportFiles(cell));});
                   var data=(Entry)cell.Tag;
                   if(data.Files.Length>0){menu.Items.Add("打开附件",null,delegate{run(()=>OpenFiles(data));});menu.Items.Add("打开附件文件夹",null,delegate{run(()=>Open(data.Dir));});}
+                  if(data.Files.Length>0)foreach(bool remove in new[]{false,true}){
+                      var item=new ToolStripMenuItem(remove?"删除附件…":"重命名附件…");menu.Items.Add(item);
+                      foreach(string path in data.Files){
+                          EventHandler manage=delegate{run(()=>ManageFile(cell,path,remove));};
+                          if(data.Files.Length==1)item.Click+=manage;
+                          else item.DropDownItems.Add(Path.GetFileName(path).Replace("&","&&"),null,manage);
+                      }
+                  }
                   menu.Items.Add(new ToolStripSeparator());
                   for(int i=0;i<3;i++){int index=i;var item=menu.Items.Add(Record.States[i],null,delegate{run(()=>SetState(cell,index));});item.BackColor=Record.Colors[i];}
                   if(cell.ColumnIndex==0){var g=(Category)cell.OwningRow.Tag;menu.Items.Add(new ToolStripSeparator());menu.Items.Add("编辑行名…",null,delegate{run(EditRow);});menu.Items.Add(g.Pinned?"取消固定":"固定到顶部",null,delegate{run(()=>Pin(g));});}
@@ -783,14 +793,70 @@ jobs:
                       }return b.ToString();
                   }
               }
-              void ViewContent(FileStream input,Form d,string ext){
+              static class Reader {
+                  const string Engine="tesseract50.dll";
+                  static readonly string Folder=Path.Combine(Application.StartupPath,"OCR");
+                  static readonly object gate=new object();
+                  static bool ready;
+                  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr LoadLibraryEx(string path,IntPtr h,uint flags);
+                  [DllImport(Engine)] static extern IntPtr TessBaseAPICreate();
+                  [DllImport(Engine)] static extern int TessBaseAPIInit3(IntPtr api,byte[] dir,string langs);
+                  [DllImport(Engine)] static extern void TessBaseAPISetImage(IntPtr api,IntPtr pixels,int w,int h,int channels,int stride);
+                  [DllImport(Engine)] static extern IntPtr TessBaseAPIGetUTF8Text(IntPtr api);
+                  [DllImport(Engine)] static extern void TessBaseAPIDelete(IntPtr api);
+                  [DllImport(Engine)] static extern void TessDeleteText(IntPtr text);
+                  public static string Filter(string value){return String.Join(Environment.NewLine,value.Normalize(NormalizationForm.FormKC).Split('\n').Select(x=>Regex.Replace(x,@"[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]","")).Where(x=>x.Length>0));}
+                  public static string Read(Bitmap image){lock(gate){
+                      string models=Path.Combine(Folder,"tessdata");
+                      if(!ready){
+                          string[] libs={"leptonica-1.82.0.dll",Engine};
+                          if(libs.Any(x=>!File.Exists(Path.Combine(Folder,x)))||new[]{"chi_sim","eng"}.Any(x=>!File.Exists(Path.Combine(models,x+".traineddata"))))throw new IOException("请解压离线识字包，把 OCR 文件夹放到 Zhihui.exe 旁边，再点击图片识字。");
+                          foreach(var lib in libs)if(LoadLibraryEx(Path.Combine(Folder,lib),IntPtr.Zero,8)==IntPtr.Zero)throw new IOException("无法加载识字包，请检查 Visual C++ x64 运行库及识字包是否完整。错误码 "+Marshal.GetLastWin32Error());
+                          ready=true;
+                      }
+                      IntPtr api=TessBaseAPICreate();if(api==IntPtr.Zero)throw new IOException("识字引擎启动失败");
+                      try{
+                          if(TessBaseAPIInit3(api,Encoding.UTF8.GetBytes(models+"\0"),"chi_sim+eng")!=0)throw new IOException("无法读取识字模型，请检查 OCR 文件夹。");
+                          var bits=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                          try{TessBaseAPISetImage(api,bits.Scan0,image.Width,image.Height,3,bits.Stride);}finally{image.UnlockBits(bits);}
+                          IntPtr text=TessBaseAPIGetUTF8Text(api);if(text==IntPtr.Zero)throw new IOException("未识别到文字");
+                          try{int n=0;while(Marshal.ReadByte(text,n)!=0)n++;var data=new byte[n];Marshal.Copy(text,data,0,n);return Filter(Encoding.UTF8.GetString(data));}finally{TessDeleteText(text);}
+                      }finally{TessBaseAPIDelete(api);}
+                  }}
+              }
+              Button ReadButton(Form d,Image image){
+                  var b=Btn("图片识字",()=>{});
+                  b.Click+=async delegate{
+                      b.Enabled=false;b.Text="识别中…";
+                      try{
+                          double scale=Math.Min(1,5000.0/Math.Max(image.Width,image.Height));string result;
+                          using(var copy=new Bitmap(Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale)),System.Drawing.Imaging.PixelFormat.Format24bppRgb)){
+                              using(var g=Graphics.FromImage(copy)){g.Clear(Color.White);g.DrawImage(image,0,0,copy.Width,copy.Height);}
+                              result=await Task.Run(()=>Reader.Read(copy));
+                          }
+                          if(d.IsDisposed)return;
+                          if(result.Length==0){MessageBox.Show(d,"未识别到汉字、数字或英文字母，请尝试更清晰的图片。");return;}
+                          var view=new Form{Text="离线识字 · 请核对   "+d.Text,Size=new Size(500,500),Font=Font,Padding=new Padding(8)};
+                          var text=new TextBox{Multiline=true,ReadOnly=true,BackColor=Color.White,ScrollBars=ScrollBars.Vertical,Text=result};
+                          view.Controls.Add(Stack(new[]{44,0},Bar(Btn("复制全部",()=>Clipboard.SetText(result)),Btn("关闭",view.Close)),text));view.Show();
+                      }catch(Exception ex){if(!d.IsDisposed)MessageBox.Show(d,ex.Message,"图片识字");}
+                      finally{if(!b.IsDisposed){b.Enabled=true;b.Text="图片识字";}}
+                  };return b;
+              }
+              static int CheckReader(){
+                  using(var image=new Bitmap(620,140,System.Drawing.Imaging.PixelFormat.Format24bppRgb)){
+                      using(var g=Graphics.FromImage(image))using(var font=new Font("Arial",54)){g.Clear(Color.White);g.DrawString("ABC 123",font,Brushes.Black,35,18);}
+                      var value=Reader.Read(image);if(!value.Contains("ABC")||!value.Contains("123"))throw new Exception("OCR: "+value);
+                  }return 0;
+              }
+              async Task ViewContent(FileStream input,Form d,string ext){
                   if(Pictures.Contains(ext)){
                       using(var image=Image.FromStream(input,false,true)){
                           if((long)image.Width*image.Height>80000000)throw new IOException("图片尺寸过大。");
                           var panel=new Panel{AutoScroll=true,BackColor=Color.FromArgb(54,62,70)};
                           var picture=new PictureBox{Image=image,SizeMode=PictureBoxSizeMode.Zoom,Dock=DockStyle.Fill};panel.Controls.Add(picture);
-                          d.Controls.Add(Stack(new[]{44,0},Bar(Btn("适合窗口",()=>{picture.Dock=DockStyle.Fill;picture.SizeMode=PictureBoxSizeMode.Zoom;}),Btn("原始大小",()=>{picture.Dock=DockStyle.None;picture.SizeMode=PictureBoxSizeMode.Normal;picture.Size=image.Size;})),panel));
-                          try{if(testing){d.Show();Application.DoEvents();if(picture.Image.Width!=16)throw new Exception("Image preview");d.Close();}else d.ShowDialog(this);}finally{if(!picture.IsDisposed)picture.Image=null;}
+                          d.Controls.Add(Stack(new[]{44,0},Bar(Btn("适合窗口",()=>{picture.Dock=DockStyle.Fill;picture.SizeMode=PictureBoxSizeMode.Zoom;}),Btn("原始大小",()=>{picture.Dock=DockStyle.None;picture.SizeMode=PictureBoxSizeMode.Normal;picture.Size=image.Size;}),ReadButton(d,image)),panel));
+                          try{if(testing){d.Show();Application.DoEvents();if(picture.Image.Width!=16)throw new Exception("Image preview");d.Close();}else await Independent(d);}finally{if(!picture.IsDisposed)picture.Image=null;}
                       }
                   }else{
                       bool doc=Docs.Contains(ext);if(!doc&&input.Length>8000000)throw new IOException("文本超过 8 MB，无法预览。");
@@ -798,7 +864,7 @@ jobs:
                       string caption=ext==".zip"?"仅列出文件，不解压":doc?"仅预览正文，不保留原版式":"纯文本 · 只读";
                       var text=new TextBox{ReadOnly=true,Multiline=true,WordWrap=true,ScrollBars=ScrollBars.Vertical,MaxLength=0,BackColor=Color.White,Text=PhoneGrid.Lines(content)};
                       d.Controls.Add(Stack(new[]{36,0},new Label{Text=caption,ForeColor=Color.Teal,TextAlign=ContentAlignment.MiddleLeft},text));
-                      if(testing){d.Show();Application.DoEvents();if(!text.ReadOnly||!text.Text.Contains("测试"))throw new Exception("Text preview "+ext);d.Close();}else d.ShowDialog(this);
+                      if(testing){d.Show();Application.DoEvents();if(!text.ReadOnly||!text.Text.Contains("测试"))throw new Exception("Text preview "+ext);d.Close();}else await Independent(d);
                   }
               }
           
@@ -978,14 +1044,19 @@ jobs:
                   }
               }
               void PickPreview(){using(var d=new OpenFileDialog{Title="只读预览",RestoreDirectory=true,Filter=FileFilters(false)})if(d.ShowDialog(this)==DialogResult.OK)Preview(d.FileName);}
-              void Preview(string file){
+              static Task Independent(Form d){
+                  var done=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                  d.FormClosed+=delegate{done.TrySetResult(true);};d.Show();return done.Task;
+              }
+              async void Preview(string file){try{await PreviewAsync(file);}catch(Exception ex){Error(ex);}}
+              async Task PreviewAsync(string file){
                   string ext=Path.GetExtension(file).ToLowerInvariant();if(!Internal.Contains(ext))throw new IOException("此格式不支持内置预览。");
                   try{using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                  using(var d=new Form{Text="只读预览   ·   "+Path.GetFileName(file),Font=Font,Size=new Size(1100,750),MinimumSize=new Size(670,430),StartPosition=FormStartPosition.CenterParent,Padding=new Padding(8),BackColor=BackColor}){
-                      if(ext==".pdf")ShowPdf(input,d);else if(Pictures.Contains(ext)||Plain.Contains(ext)||Docs.Contains(ext))ViewContent(input,d,ext);else if(ext==".csv"||ext==".tsv")ShowBook(new Workbook(input),d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))ShowBook(new Workbook(zip),d);
+                  using(var d=new Form{Text="只读预览   ·   "+Path.GetFileName(file),Font=Font,Size=new Size(1100,750),MinimumSize=new Size(670,430),StartPosition=FormStartPosition.CenterScreen,Padding=new Padding(8),BackColor=BackColor}){
+                      if(ext==".pdf")await ShowPdf(input,d);else if(Pictures.Contains(ext)||Plain.Contains(ext)||Docs.Contains(ext))await ViewContent(input,d,ext);else if(ext==".csv"||ext==".tsv")await ShowBook(new Workbook(input),d);else using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true))await ShowBook(new Workbook(zip),d);
                   }}catch(Exception ex){throw new IOException("无法预览，请检查文件是否损坏或有密码保护。\n"+ex.GetBaseException().Message,ex);}
               }
-              void ShowBook(Workbook book,Form d){
+              async Task ShowBook(Workbook book,Form d){
                   var sheets=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=220};sheets.Items.AddRange(book.Names.ToArray());
                   var summary=new Label{AutoSize=true,Margin=new Padding(10,8,0,0),ForeColor=Color.Teal};
                   var detail=new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White};
@@ -1005,7 +1076,7 @@ jobs:
                       }catch(Exception ex){summary.Text="读取失败";Error(ex);}finally{d.UseWaitCursor=false;}
                   };
                   d.Controls.Add(Stack(new[]{43,60,0},Bar(sheets,summary),detail,view));sheets.SelectedIndex=0;
-                  if(testing){d.Show();Application.DoEvents();if(!view.ReadOnly)throw new Exception("Preview writable");if(book.Names.Count==1){if(view.RowCount!=3||view.ColumnCount!=4||Convert.ToString(view[0,1].Value)!="00137"||Convert.ToString(view[1,1].Value)!="张三"||Convert.ToString(view[2,1].Value)!="甲,乙\r\n说\"好\"")throw new Exception("CSV preview");}else{if(Convert.ToString(view[2,2].Value)!="张三")throw new Exception("XLSX preview");sheets.SelectedIndex=1;if(Convert.ToString(view[0,0].Value)!="00137")throw new Exception("sheet switch");}d.Close();}else d.ShowDialog(this);
+                  if(testing){d.Show();Application.DoEvents();if(!view.ReadOnly)throw new Exception("Preview writable");if(book.Names.Count==1){if(view.RowCount!=3||view.ColumnCount!=4||Convert.ToString(view[0,1].Value)!="00137"||Convert.ToString(view[1,1].Value)!="张三"||Convert.ToString(view[2,1].Value)!="甲,乙\r\n说\"好\"")throw new Exception("CSV preview");}else{if(Convert.ToString(view[2,2].Value)!="张三")throw new Exception("XLSX preview");sheets.SelectedIndex=1;if(Convert.ToString(view[0,0].Value)!="00137")throw new Exception("sheet switch");}d.Close();}else await Independent(d);
               }
               static Windows.Data.Pdf.PdfDocument ReadPdf(Windows.Storage.Streams.IRandomAccessStream input){
                   return System.Threading.Tasks.Task.Run(async delegate{return await Windows.Data.Pdf.PdfDocument.LoadFromStreamAsync(input);}).GetAwaiter().GetResult();
@@ -1020,7 +1091,7 @@ jobs:
                       }
                   }).GetAwaiter().GetResult();
               }
-              void ShowPdf(FileStream input,Form d){
+              async Task ShowPdf(FileStream input,Form d){
                   using(var random=input.AsRandomAccessStream()){
                       var pdf=ReadPdf(random);if(pdf.PageCount==0)throw new IOException("空白 PDF");
                       var area=new Panel{AutoScroll=true,BackColor=Color.FromArgb(66,73,82)};var picture=new PictureBox{SizeMode=PictureBoxSizeMode.AutoSize};area.Controls.Add(picture);
@@ -1037,7 +1108,7 @@ jobs:
                       };
                       d.Controls.Add(Stack(new[]{46,0},Bar(prev,num,count,next,zoom,Btn("适合宽度",()=>{if(zoom.SelectedIndex==0)render();else zoom.SelectedIndex=0;})),area));
                       num.ValueChanged+=delegate{render();};zoom.SelectedIndexChanged+=delegate{render();};d.Shown+=delegate{render();};
-                      try{if(testing){d.Show();Application.DoEvents();if(picture.Image==null||pdf.PageCount!=2)throw new Exception("PDF preview");num.Value=2;zoom.SelectedIndex=3;if(picture.Image==null)throw new Exception("PDF page");}else d.ShowDialog(this);}finally{if(picture.Image!=null)picture.Image.Dispose();}
+                      try{if(testing){d.Show();Application.DoEvents();if(picture.Image==null||pdf.PageCount!=2)throw new Exception("PDF preview");num.Value=2;zoom.SelectedIndex=3;if(picture.Image==null)throw new Exception("PDF page");}else await Independent(d);}finally{if(picture.Image!=null)picture.Image.Dispose();}
                   }
               }
               void Launch(string file){try{if(Internal.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)){Preview(file);return;}if(!Allowed(file)||!File.Exists(file))throw new IOException("文件不存在或不支持直接打开");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=Path.GetFullPath(file),UseShellExecute=true,Verb="open"});}catch(Exception e){Error(e);}}
@@ -1048,9 +1119,34 @@ jobs:
                   while(File.Exists(target)||Directory.Exists(target))target=Path.Combine(dir,Path.GetFileNameWithoutExtension(source)+" ("+(suffix++)+")"+Path.GetExtension(source));
                   File.Copy(source,target,false);return target;
               }
+              static string MoveFile(string file,string stem,string root){
+                  string name=Path.GetFileName(file),target;
+                  if(stem==null){
+                      string recovery=Path.Combine(root,"知会附件回收站",DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
+                      Directory.CreateDirectory(recovery);target=Path.Combine(recovery,name);
+                  }else{
+                      string ext=Path.GetExtension(file);
+                      if(ext.Length>0&&stem.EndsWith(ext,StringComparison.OrdinalIgnoreCase))stem=stem.Substring(0,stem.Length-ext.Length);
+                      Store.Check(stem);target=Path.Combine(Path.GetDirectoryName(file),stem+ext);
+                      if(target==file)return file;
+                      if(File.Exists(target)||Directory.Exists(target))throw new IOException("已有同名文件，请换个名字。");
+                  }
+                  File.Move(file,target);return target;
+              }
+              void ManageFile(DataGridViewCell cell,string file,bool remove){
+                  string stem=null;
+                  if(remove){
+                      if(MessageBox.Show(this,"将附件「"+Path.GetFileName(file)+"」移至数据目录下的知会附件回收站？","删除附件",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                  }else{
+                      stem=Ask("重命名附件","输入新名称，保留原扩展名 "+Path.GetExtension(file),Path.GetFileNameWithoutExtension(file));if(stem==null)return;
+                  }
+                  var target=MoveFile(file,stem,db.Root);
+                  status.Text=(remove?"已移至  ":"已改名为  ")+target;
+                  UpdateFiles(cell);FitRow(cell.OwningRow);grid.InvalidateCell(cell);
+              }
               void UpdateFiles(DataGridViewCell cell){var a=(Entry)cell.Tag;
                   a.Files=Directory.Exists(a.Dir)?Directory.GetFiles(a.Dir).Where(Allowed).OrderBy(f=>f).ToArray():new string[0];
-                  if(a.Files.Length>0){cell.Style.Padding=new Padding(3,3,3,24);cell.OwningRow.MinimumHeight=53;cell.ToolTipText=Record.States[Array.IndexOf(Record.Colors,cell.Style.BackColor)]+"\n"+String.Join("\n",a.Files.Select(f=>Path.GetFileName(f)));}
+                  if(a.Files.Length>0){cell.Style.Padding=new Padding(3,3,3,24);cell.OwningRow.MinimumHeight=53;cell.ToolTipText=Record.States[Array.IndexOf(Record.Colors,cell.Style.BackColor)]+"\n"+String.Join("\n",a.Files.Select(f=>Path.GetFileName(f)));}else{cell.Style.Padding=new Padding(3);cell.ToolTipText=Record.States[Array.IndexOf(Record.Colors,cell.Style.BackColor)];if(!cell.OwningRow.Cells.Cast<DataGridViewCell>().Any(c=>c.Tag is Entry e&&e.Files!=null&&e.Files.Length>0))cell.OwningRow.MinimumHeight=grid.RowTemplate.MinimumHeight;}
               }
               void ImportFiles(DataGridViewCell cell){using(var d=new OpenFileDialog{Title="导入文件到当前单元格",Multiselect=true,RestoreDirectory=true,Filter=FileFilters(true)}){
                   if(d.ShowDialog(this)!=DialogResult.OK)return;var entry=(Entry)cell.Tag;
@@ -1220,7 +1316,7 @@ jobs:
                   if(!Allowed("演示.WPS")||!Allowed("归档.7z")||Allowed("程序.exe"))throw new Exception("File filter");
                   using(var app=new Register(new Store(dir))){foreach(var path in new[]{x,p,csvPath,gbPath}.Concat(Directory.GetFiles(more))){
                       byte[] before=File.ReadAllBytes(path);File.SetAttributes(path,FileAttributes.ReadOnly);
-                      try{app.Preview(path);if(!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Source modified");}finally{File.SetAttributes(path,FileAttributes.Normal);}
+                      try{app.PreviewAsync(path).GetAwaiter().GetResult();if(!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Source modified");}finally{File.SetAttributes(path,FileAttributes.Normal);}
                   }}
               }
               static int Test(){string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString())).FullName;
@@ -1235,6 +1331,18 @@ jobs:
                       app.SetState(row.Cells[2],2);app.grid.Columns[1].Width=222;row.Height=65;db.SaveSheet();string f=Path.Combine(dir,"示例.pdf");File.WriteAllText(f,"test");var data=(Entry)row.Cells[1].Tag;
                       CopyToCell(f,data.Dir);CopyToCell(f,data.Dir);app.UpdateFiles(row.Cells[1]);File.Delete(f);
                       if(data.Files.Length!=2||!File.Exists(data.Files[0])||app.grid.DefaultCellStyle.Alignment!=DataGridViewContentAlignment.MiddleCenter)return 10;
+                      if(Reader.Filter("张，三！ ABC-１２３")!="张三ABC123")throw new Exception("filter");
+                      string original=data.Files[0],renamed=MoveFile(original,"新名字",dir);
+                      if(!File.Exists(renamed)||Path.GetExtension(renamed)!=".pdf")throw new Exception("rename");
+                      try{MoveFile(renamed,Path.GetFileNameWithoutExtension(data.Files[1]),dir);throw new Exception("collision");}catch(IOException){}
+                      string removed=MoveFile(renamed,null,dir);app.UpdateFiles(row.Cells[1]);
+                      if(data.Files.Length!=1||File.ReadAllText(removed)!="test")throw new Exception("recover");
+                      File.Move(removed,original);app.UpdateFiles(row.Cells[1]);
+                      using(var reader=new Form()){
+                          app.Show();var pending=Independent(reader);Application.DoEvents();app.grid.CurrentCell=row.Cells[1];
+                          if(!app.Enabled||pending.IsCompleted||!reader.Visible||!app.grid.BeginEdit(true))throw new Exception("modeless edit");
+                          app.grid.CancelEdit();reader.Close();app.Hide();
+                      }
                       app.RenameColumn(0,"联系电话");app.ArrangeColumns(0,1);
                       var movedCell=app.grid.Rows[0].Cells[2];var movedInfo=(Entry)movedCell.Tag;
                       if(app.grid.Columns[2].HeaderText!="联系电话"||app.grid.Columns[2].Width!=222||movedInfo.Files.Length!=2||movedInfo.Text!="00137"||movedCell.Style.BackColor!=Record.Colors[1])return 56;
@@ -1421,7 +1529,7 @@ jobs:
                   settings6=null;
                   CheckPreview(dir);Directory.Delete(dir,true);return 0;
               }
-              [STAThread] static int Main(string[] args){testing=args.Contains("--test");try{
+              [STAThread] static int Main(string[] args){testing=args.Contains("--test")||args.Contains("--ocr");try{if(args.Contains("--ocr"))return CheckReader();
                   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(testing)return Test();
                   bool first;using(var mutex=new Mutex(true,"ZhihuiDesktopRegisterV2",out first)){if(!first){MessageBox.Show("登记表已经打开");return 0;}
                   settings6=new PortableSettings(Application.StartupPath);string root=settings6.Root;
@@ -1430,7 +1538,7 @@ jobs:
               }catch(Exception e){if(testing)File.WriteAllText("test-error.txt",e.ToString());else Error(e);return 1;}}
           }
           '@ | Set-Content -Encoding utf8BOM Zhihui.cs
-      - name: Test common file formats, editor menu, search and portable settings
+      - name: Test attachments, independent preview and portable settings
         shell: pwsh
         run: |
           if (Select-String -Path Zhihui.cs -Pattern 'Registry|HKEY_|reg.exe|advapi32' -Quiet) { throw 'Unexpected registry API reference' }
@@ -1450,6 +1558,31 @@ jobs:
           Get-FileHash Zhihui.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: Zhihui-v6.2-Portable-Windows-x64
+          name: Zhihui-v6.3-Portable-Windows-x64
           path: Zhihui.exe
+          if-no-files-found: error
+      - name: Assemble optional offline OCR and recognize test image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path OCR/tessdata -Force
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/tesseract/5.2.0/tesseract.5.2.0.nupkg -OutFile engine.zip
+          Expand-Archive engine.zip -DestinationPath engine
+          Get-ChildItem engine -Recurse -Filter *.dll | Where-Object { $_.Directory.Name -eq 'x64' } | Copy-Item -Destination OCR -Verbose
+          foreach ($lang in 'chi_sim','eng') {
+            Invoke-WebRequest "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$lang.traineddata" -OutFile "OCR/tessdata/$lang.traineddata"
+          }
+          Invoke-WebRequest https://raw.githubusercontent.com/tesseract-ocr/tesseract/5.2.0/LICENSE -OutFile OCR/LICENSE-Tesseract.txt
+          Invoke-WebRequest https://raw.githubusercontent.com/DanBloomberg/leptonica/1.82.0/leptonica-license.txt -OutFile OCR/LICENSE-Leptonica.txt
+          'Tesseract OCR and tessdata_fast (Apache 2.0), Leptonica. Native binaries from NuGet Tesseract 5.2.0. https://github.com/tesseract-ocr/tessdata_fast' | Set-Content OCR/NOTICE.txt
+          Get-ChildItem OCR -Recurse
+          $p = Start-Process .\Zhihui.exe -ArgumentList '--ocr' -PassThru -Wait
+          if (Test-Path test-error.txt) { Get-Content test-error.txt }
+          if ($p.ExitCode -ne 0) { throw "OCR test error $($p.ExitCode)" }
+          New-Item -Type Directory bundle
+          Move-Item OCR bundle/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Zhihui-OCR-Windows-x64
+          path: bundle/
           if-no-files-found: error
