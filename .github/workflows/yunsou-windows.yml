@@ -51,22 +51,17 @@ jobs:
            Button pick=B("＋   导入图片"),start=B("▶   开始识别",true),clear=B("清除"),settings=B("⚙   总设置");
            string DurationValue(){return ElapsedText(opt.Seconds>0?opt.Seconds:elapsedSeconds).Trim();}
            static TextBox Single(){return new TextBox{ReadOnly=true,AutoSize=false,Multiline=false,WordWrap=false,BackColor=dark,ForeColor=white,BorderStyle=BorderStyle.None,TabStop=false};}
-           TextBox person=Single(),identifier=Single();Font personFont,idFont;
+           TextBox person=Single(),identifier=Single();readonly System.Collections.Generic.Dictionary<string,Font> fonts=new System.Collections.Generic.Dictionary<string,Font>();
+           Font Cached(string face,float px,FontStyle style){px=Math.Max(1,(float)Math.Round(px*2)/2);string key=face+px.ToString(CultureInfo.InvariantCulture)+style;Font value;if(!fonts.TryGetValue(key,out value))fonts[key]=value=new Font(face,px,style,GraphicsUnit.Pixel);return value;}
            static int TextWidth(TextBox t){return TextRenderer.MeasureText(t.Text,t.Font,new Size(10000,500),TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width;}
-           void FitLine(TextBox box,ref Font saved,string face,float size,FontStyle style){
-            Font old=saved;float pixels=size*scale;
-            for(;;){saved=new Font(face,pixels,style,GraphicsUnit.Pixel);box.Font=saved;
-             if(pixels<=11*scale||TextWidth(box)<=box.ClientSize.Width-8)break;
-             pixels-=.5f;box.Font=body;saved.Dispose();}
-            if(old!=null)old.Dispose();box.Select(0,0);
-           }
-           void SizeFields(){FitLine(person,ref personFont,"Microsoft YaHei UI",21,FontStyle.Bold);FitLine(identifier,ref idFont,"Consolas",18,FontStyle.Regular);}
+           void FitLine(TextBox box,string face,float size,FontStyle style){for(float px=size*scale;;px-=.5f){box.Font=Cached(face,px,style);if(px<=11*scale||TextWidth(box)<=box.ClientSize.Width-8)break;}box.Select(0,0);}
+           void SizeFields(){FitLine(person,"Microsoft YaHei UI",21,FontStyle.Bold);FitLine(identifier,"Consolas",18,FontStyle.Regular);}
            TextBox output=new TextBox{ReadOnly=true,Multiline=true,BackColor=dark,ForeColor=white,BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,TabStop=false};
            Options opt=new Options();string config=Path.Combine(Application.StartupPath,"云搜设置.xml");
            Button badge=B("＋\n证件照");double elapsedSeconds;
            Timer timer=new Timer{Interval=33};Stopwatch animation=Stopwatch.StartNew();Bitmap photo;bool done;float scale=1,ox,oy;Font ui,body;
            YunSou(bool test=false){Text="云搜人脸识别";BackColor=bg;DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.CenterScreen;AllowDrop=true;ResizeRedraw=true;
-            if(!test)try{opt=Options.Load(config);}catch(Exception e){MessageBox.Show("设置无法读取，暂用默认值。\n"+e.Message);}
+            isTest=test;if(!test)try{opt=Options.Load(config);}catch(Exception e){MessageBox.Show("设置无法读取，暂用默认值。\n"+e.Message);}
             Controls.AddRange(new Control[]{pick,start,clear,settings,output,badge,person,identifier});badge.Click+=delegate{EditPortrait();};UpdatePortrait();MinimumSize=new Size(850,590);var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(1180,area.Width-40),Math.Min(760,area.Height-65));Resize+=delegate{LayoutScene();};LayoutScene();
             settings.Click+=delegate{Setup();};start.Click+=delegate{Toggle();};clear.Click+=delegate{SetPhoto(null);};
             pick.Click+=delegate{using(var d=new OpenFileDialog{Title="导入本地照片",RestoreDirectory=true,Filter="图片文件|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff"})if(d.ShowDialog(this)==DialogResult.OK)OpenPhoto(d.FileName);};
@@ -74,7 +69,7 @@ jobs:
             timer.Tick+=delegate{if(WindowState==FormWindowState.Minimized)return;if(playing)Step(playback.Elapsed.TotalSeconds);else if(photo==null)Invalidate();};timer.Start();ResetScene();
            }
            void LayoutScene(){scale=Math.Min(ClientSize.Width/1120f,ClientSize.Height/720f);if(scale<=0){scale=1;return;}ox=(ClientSize.Width-1120*scale)/2;oy=(ClientSize.Height-720*scale)/2;
-            Font old=ui,prev=body;ui=F(16*scale,true);body=F(15*scale);foreach(Control c in Controls)c.Font=c==output?body:ui;if(old!=null)old.Dispose();if(prev!=null)prev.Dispose();
+            ui=Cached("Microsoft YaHei UI",16*scale,FontStyle.Bold);body=Cached("Microsoft YaHei UI",15*scale,FontStyle.Regular);foreach(Control c in Controls)if(c!=person&&c!=identifier)c.Font=c==output?body:ui;
             Place(settings,960,24,124,44);Place(pick,58,590,219,54);Place(start,292,590,343,54);Place(clear,556,118,79,31);Place(badge,714,414,93,124);Place(person,831,435,216,34);Place(identifier,831,502,216,32);Place(output,715,577,330,59);SizeFields();
            }
            void Place(Control c,int x,int y,int w,int h){c.SetBounds((int)(ox+x*scale),(int)(oy+y*scale),(int)(w*scale),(int)(h*scale));}
@@ -107,18 +102,19 @@ jobs:
             }
            }
            static string ElapsedText(double seconds){if(seconds<1)return "不足 1 秒";int n=(int)seconds;return (n>=3600?n/3600+" 小时 ":"")+(n>=60?n/60%60+" 分钟 ":"")+(n%60!=0?n%60+" 秒":"");}
+           bool isTest;
            void OpenPhoto(string path){try{using(var stream=File.OpenRead(path))using(var img=Image.FromStream(stream,false,true)){
             if((long)img.Width*img.Height>80000000)throw new IOException("图片尺寸过大");
             if(Array.IndexOf(img.PropertyIdList,274)>=0){int n=img.GetPropertyItem(274).Value[0];if(n==6)img.RotateFlip(RotateFlipType.Rotate90FlipNone);if(n==8)img.RotateFlip(RotateFlipType.Rotate270FlipNone);if(n==3)img.RotateFlip(RotateFlipType.Rotate180FlipNone);}
             double k=Math.Min(1,2200.0/Math.Max(img.Width,img.Height));SetPhoto(new Bitmap(img,Math.Max(1,(int)(img.Width*k)),Math.Max(1,(int)(img.Height*k))));
-           }}catch(Exception ex){MessageBox.Show(this,"无法读取这张照片，请尝试 JPG 或 PNG。\n"+ex.Message);}}
+           }}catch(Exception ex){if(isTest)throw;MessageBox.Show(this,"无法读取这张照片，请尝试 JPG 或 PNG。\n"+ex.Message);}}
            void SetPhoto(Bitmap b){if(photo!=null)photo.Dispose();photo=b;ResetScene();}
            readonly Stopwatch playback=new Stopwatch();double ratio;bool playing;
            void ResetScene(){elapsedSeconds=0;playback.Reset();ratio=0;playing=done=false;Sync();}
            void Toggle(){if(photo==null)return;if(playing){ResetScene();return;}elapsedSeconds=0;done=opt.Playback==0;playing=!done;ratio=done?1:0;if(playing)playback.Restart();Sync();Refresh();}
            void Step(double elapsed){if(!playing)return;ratio=Math.Max(0,Math.Min(1,elapsed/opt.Playback));if(ratio>=1){elapsedSeconds=elapsed;playback.Reset();playing=false;done=true;Sync();}else Invalidate();}
            void Sync(){start.Enabled=photo!=null;clear.Visible=photo!=null&&!playing;badge.Enabled=settings.Enabled=pick.Enabled=!playing;start.Text=playing?"■   停止":done?"↻   重新识别":"▶   开始识别";pick.Text=photo==null?"＋   导入图片":"更换图片";person.Visible=identifier.Visible=output.Visible=done;person.Text=done?(String.IsNullOrEmpty(opt.Name)?"—":opt.Name):"";identifier.Text=done?(String.IsNullOrEmpty(opt.Number)?"—":opt.Number):"";person.AccessibleName=opt.NameLabel;identifier.AccessibleName=opt.NumberLabel;output.AccessibleName=opt.DescLabel;output.Text=done?opt.Result(DurationValue()):"";SizeFields();output.ForeColor=white;output.SelectionStart=0;output.ScrollToCaret();Invalidate();}
-           protected override void Dispose(bool disposing){if(disposing){timer.Dispose();if(badge.BackgroundImage!=null){badge.BackgroundImage.Dispose();badge.BackgroundImage=null;}if(photo!=null)photo.Dispose();}base.Dispose(disposing);if(disposing){if(personFont!=null)personFont.Dispose();if(idFont!=null)idFont.Dispose();if(ui!=null)ui.Dispose();if(body!=null)body.Dispose();}}
+           protected override void Dispose(bool disposing){if(disposing){timer.Dispose();if(badge.BackgroundImage!=null){badge.BackgroundImage.Dispose();badge.BackgroundImage=null;}if(photo!=null)photo.Dispose();}base.Dispose(disposing);if(disposing){foreach(Font f in fonts.Values)f.Dispose();fonts.Clear();}}
            static void T(Graphics g,string text,int x,int y,int w,int h,float size,Color color,bool bold=false,int align=0){using(var f=F(size,bold))using(var b=new SolidBrush(color))using(var sf=new StringFormat{Alignment=(StringAlignment)align,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})g.DrawString(text,f,b,new RectangleF(x,y,w,h),sf);}
            static void Box(Graphics g,int x,int y,int w,int h,Color c){using(var path=new GraphicsPath()){path.AddArc(x,y,24,24,180,90);path.AddArc(x+w-24,y,24,24,270,90);path.AddArc(x+w-24,y+h-24,24,24,0,90);path.AddArc(x,y+h-24,24,24,90,90);path.CloseFigure();using(var b=new SolidBrush(c))g.FillPath(b,path);using(var p=new Pen(line))g.DrawPath(p,path);}}
            protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);Graphics g=e.Graphics;g.TranslateTransform(ox,oy);g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;g.InterpolationMode=InterpolationMode.HighQualityBicubic;
@@ -192,7 +188,7 @@ jobs:
             app.opt.Playback=10;app.ResetScene();app.Toggle();app.Step(6);if(app.done||app.output.Visible||app.ratio!=.6)return 4;app.DrawToBitmap(canvas,app.ClientRectangle);app.Toggle();if(app.playing||app.ratio!=0)return 5;app.Toggle();app.Step(10);if(!app.done||!app.output.Visible||app.ratio!=1)return 8;
             if(!app.output.Text.Contains("00123456789012345678 / 10 秒 / 97.56%")||app.elapsedSeconds!=10)return 12;app.SetPhoto(null);if(app.badge.BackgroundImage==null)return 13;app.opt.Portrait=null;app.opt.Save(cfg);app.opt=Options.Load(cfg);app.UpdatePortrait();if(app.badge.BackgroundImage!=null)return 14;if(app.start.Enabled||app.done)return 6;app.Close();return 0;
            }}finally{Directory.Delete(dir,true);}}
-           [STAThread]static int Main(string[] args){try{SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(args.Length==1&&args[0]=="--test")return Test();Application.Run(new YunSou());return 0;}catch(Exception ex){if(args.Length>0)File.WriteAllText("test-error.txt",ex.ToString());else MessageBox.Show(ex.Message,"云搜人脸识别");return 9;}}
+           [STAThread]static int Main(string[] args){try{SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(args.Length==1&&args[0]=="--test"){Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);return Test();}Application.Run(new YunSou());return 0;}catch(Exception ex){if(args.Length>0)File.WriteAllText("test-error.txt",ex.ToString());else MessageBox.Show(ex.Message,"云搜人脸识别");return 9;}}
           }
           '@ | Set-Content YunSou.cs -Encoding utf8BOM
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
