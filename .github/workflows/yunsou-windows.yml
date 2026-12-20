@@ -28,7 +28,7 @@ jobs:
           using System.Globalization;
           using System.Runtime.InteropServices;
           [assembly:System.Reflection.AssemblyTitle("云搜人脸识别")]
-          [assembly:System.Reflection.AssemblyVersion("1.7.0.0")]
+          [assembly:System.Reflection.AssemblyVersion("1.8.0.0")]
           public class Options {
            public int Playback=0,Seconds=0;
            public string Name="张三",Number="";
@@ -133,7 +133,7 @@ jobs:
             for(int i=0;i<4;i++){int y=188+i*29;bool live=playing&&i==current;Color c=live||i<current?aqua:muted;using(var pen=new Pen(c,2))g.DrawEllipse(pen,706,y+10,9,9);T(g,stages[i],731,y,216,29,15,i<current||live?white:muted);T(g,live?"进行中":i<current?"已完成":"待开始",964,y,92,29,14,c,false,2);}
             using(var pen=new Pen(line))g.DrawLine(pen,702,310,1057,310);
             T(g,done?"匹配成功":"处理结果",700,317,124,39,21,done?aqua:white,true);
-            if(done){T(g,"录入结果",810,319,87,36,13,muted);T(g,"匹配值  "+opt.Percent,900,317,157,39,17,aqua,true,2);T(g,DurationLabel()+"　"+DurationValue(),702,356,358,31,15,white);}
+            if(done){T(g,"匹配值  "+opt.Percent,900,317,157,39,17,aqua,true,2);T(g,DurationLabel()+"　"+DurationValue(),702,356,358,31,15,white);T(g,SourceNote(opt),680,671,400,34,14,muted,false,1);}
             Box(g,699,397,362,250,dark);
             if(!done)T(g,"点击左侧设置证件照",826,423,225,100,14,muted,false,1);
             else{
@@ -150,7 +150,8 @@ jobs:
             using(var p=new Pen(aqua,1.5f)){foreach(int d in new[]{-1,1}){g.DrawBezier(p,288+d*18,175,288+d*34,159,288+d*48,161,288+d*61,173);g.DrawEllipse(p,283+d*40,169,10,10);}g.DrawArc(p,261,236,54,14,5,170);g.DrawLines(p,new[]{new Point(273,219),new Point(288,225),new Point(303,219)});}
             T(g,"拖入照片",0,359,577,36,15,muted,false,1);
            }
-           string DurationLabel(Options data=null){return (data??opt).Seconds>0?"登记用时":"本次处理用时";}
+           string DurationLabel(){return "本次处理用时";}
+           static string SourceNote(Options data){return data.Seconds>0?"匹配值与用时为人工填写 · 未核验身份":"匹配值为人工填写 · 未核验身份";}
            static void Contain(Graphics g,Image image,Rectangle rect){if(image==null)return;float factor=Math.Min((float)rect.Width/image.Width,(float)rect.Height/image.Height);float cw=image.Width*factor,ch=image.Height*factor;g.DrawImage(image,rect.X+(rect.Width-cw)/2,rect.Y+(rect.Height-ch)/2,cw,ch);}
            static int BlockHeight(Graphics g,string value,Font f,int width){return (int)Math.Ceiling(g.MeasureString(value,f,width).Height)+12;}
            static void Block(Graphics g,string value,Font f,int x,int y,int width,int h,Color color){using(var brush=new SolidBrush(color))g.DrawString(value,f,brush,new RectangleF(x,y,width,h));}
@@ -176,10 +177,10 @@ jobs:
               using(var pen=new Pen(aqua,6))foreach(int x in new[]{83,997})foreach(int y in new[]{215,690}){g.DrawLine(pen,x,y,x+(x==83?54:-54),y);g.DrawLine(pen,x,y,x,y+(y==215?54:-54));}
               Box(g,54,753,972,300,C(0x10233a));
               using(var brush=new LinearGradientBrush(new Rectangle(77,753,926,8),C(0x7867fe),aqua,0f))g.FillRectangle(brush,77,753,926,8);
-              T(g,"录入结果",96,775,306,65,41,white,true);T(g,"人工录入 · 未核验身份",393,775,589,65,38,muted,false,2);
+              T(g,SourceNote(data),96,775,888,65,38,muted);
               using(var pen=new Pen(C(0x28455d),3)){g.DrawLine(pen,94,854,984,854);g.DrawLine(pen,425,876,425,1024);}
               T(g,"匹配值",96,866,315,56,40,muted);T(g,data.Percent,92,918,321,103,67,aqua,true);
-              T(g,DurationLabel(data),464,866,523,56,40,muted);float sz=49;while(sz>30){using(var f=F(sz,true))if(g.MeasureString(elapsed,f).Width<515)break;sz-=1;}
+              T(g,DurationLabel(),464,866,523,56,40,muted);float sz=49;while(sz>30){using(var f=F(sz,true))if(g.MeasureString(elapsed,f).Width<515)break;sz-=1;}
               T(g,elapsed,461,921,525,100,sz,white,true);
               Box(g,54,1086,972,height-1140,card);
               bool portrait=badge.BackgroundImage!=null;
@@ -204,7 +205,7 @@ jobs:
             label("进度时长（秒，0 为立即完成）",24,16,240);label("匹配值（%）",275,16,175);
             var play=new NumericUpDown{Maximum=60,Value=opt.Playback};play.SetBounds(24,44,225,30);
             var rate=new NumericUpDown{Maximum=100,DecimalPlaces=2,Increment=.1m,Value=opt.Score};rate.SetBounds(275,44,180,30);
-            label("登记用时（全为 0 时自动计时）",24,83,417);
+            label(DurationLabel(),24,83,170);label("全为 0 时自动计时",230,83,220);
             Func<int,int,int,NumericUpDown> unit=(x,limit,val)=>{var b=new NumericUpDown{Maximum=limit,Value=val,BackColor=dark,ForeColor=white};b.SetBounds(x,111,92,28);d.Controls.Add(b);return b;};
             var hours=unit(24,999,opt.Seconds/3600);var minutes=unit(170,59,opt.Seconds/60%60);var seconds=unit(316,59,opt.Seconds%60);
             label("小时",121,112,48);label("分钟",267,112,48);label("秒",414,112,40);
@@ -228,7 +229,7 @@ jobs:
             var test=new Options{NameLabel="称呼",Seconds=7500,NumberLabel="员工编号",DescLabel="备注",Name="李四",Number="00123456789012345678",Portrait=CropPortrait(file),Score=97.56m,Template="联系人\r\n{编号} / {用时} / {匹配率}"};test.Save(cfg);File.Delete(file);app.opt=Options.Load(cfg);app.UpdatePortrait();if(app.badge.BackgroundImage==null||app.badge.BackgroundImage.Width!=360||app.badge.BackgroundImage.Height!=480||ElapsedText(0)!="不足 1 秒"||ElapsedText(7500).Trim()!="2 小时 5 分钟")return 11;
             app.Toggle();app.DrawToBitmap(canvas,app.ClientRectangle);
             if(!app.done||!app.output.Visible||!app.output.Text.Contains("00123456789012345678 / 2 小时 5 分钟 / 97.56%")||app.person.Text!="李四"||app.identifier.AccessibleName!="员工编号"||app.output.AccessibleName!="备注")return 3;
-            if(System.Linq.Enumerable.Any(System.Linq.Enumerable.Cast<Control>(app.Controls),c=>c.Text=="手机预览")||app.DurationLabel()!="登记用时")return 28;
+            if(System.Linq.Enumerable.Any(System.Linq.Enumerable.Cast<Control>(app.Controls),c=>c.Text=="手机预览")||app.DurationLabel()!="本次处理用时"||!SourceNote(app.opt).Contains("用时"))return 28;
             using(var probe=new Bitmap(1080,100))using(var g=Graphics.FromImage(probe))using(var f=new Font("Consolas",60,FontStyle.Bold,GraphicsUnit.Pixel))if(g.MeasureString(app.identifier.Text,f).Width>890)return 29;
             var draft=new Options{Name=app.opt.Name,NumberLabel=app.opt.NumberLabel,Number=app.opt.Number,Seconds=7500,Score=app.opt.Score,Template="技术服务部 · 项目协调"};
             using(var fake=new Bitmap(540,720))using(var g=Graphics.FromImage(fake)){
@@ -243,7 +244,7 @@ jobs:
              if(app.identifier.Text!="00123456789012345678"||app.identifier.Multiline||app.identifier.WordWrap||TextWidth(app.identifier)>app.identifier.ClientSize.Width-6||app.identifier.Bounds.IntersectsWith(app.badge.Bounds))return 20;
              if(TextRenderer.MeasureText("员工编号",app.body).Width>app.identifier.Width)return 21;
             }
-            app.opt.Seconds=0;app.ResetScene();app.Toggle();if(app.DurationLabel()!="本次处理用时"||!app.output.Text.Contains("不足 1 秒"))return 22;
+            app.opt.Seconds=0;app.ResetScene();app.Toggle();if(SourceNote(app.opt).Contains("用时")||app.DurationLabel()!="本次处理用时"||!app.output.Text.Contains("不足 1 秒"))return 22;
             app.opt.Playback=10;app.ResetScene();app.Toggle();app.Step(6);if(app.done||app.output.Visible||app.ratio!=.6)return 4;app.DrawToBitmap(canvas,app.ClientRectangle);app.Toggle();if(app.playing||app.ratio!=0)return 5;app.Toggle();app.Step(10);if(!app.done||!app.output.Visible||app.ratio!=1)return 8;
             if(!app.output.Text.Contains("00123456789012345678 / 10 秒 / 97.56%")||app.elapsedSeconds!=10)return 12;app.SetPhoto(null);if(app.badge.BackgroundImage==null)return 13;app.opt.Portrait=null;app.opt.Save(cfg);app.opt=Options.Load(cfg);app.UpdatePortrait();if(app.badge.BackgroundImage!=null)return 14;if(app.start.Enabled||app.done)return 6;app.Close();return 0;
            }}finally{Directory.Delete(dir,true);}}
@@ -259,7 +260,7 @@ jobs:
           Get-FileHash YunSou.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: YunSou-v1.7-Windows-x64
+          name: YunSou-v1.8-Windows-x64
           path: YunSou.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
