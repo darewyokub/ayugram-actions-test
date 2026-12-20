@@ -1332,12 +1332,12 @@ jobs:
                       CopyToCell(f,data.Dir);CopyToCell(f,data.Dir);app.UpdateFiles(row.Cells[1]);File.Delete(f);
                       if(data.Files.Length!=2||!File.Exists(data.Files[0])||app.grid.DefaultCellStyle.Alignment!=DataGridViewContentAlignment.MiddleCenter)return 10;
                       if(Reader.Filter("张，三！ ABC-１２３")!="张三ABC123")throw new Exception("filter");
-                      string original=data.Files[0],renamed=MoveFile(original,"新名字",dir);
+                      string originalAttachment=data.Files[0],renamed=MoveFile(originalAttachment,"新名字",dir);
                       if(!File.Exists(renamed)||Path.GetExtension(renamed)!=".pdf")throw new Exception("rename");
                       try{MoveFile(renamed,Path.GetFileNameWithoutExtension(data.Files[1]),dir);throw new Exception("collision");}catch(IOException){}
                       string removed=MoveFile(renamed,null,dir);app.UpdateFiles(row.Cells[1]);
                       if(data.Files.Length!=1||File.ReadAllText(removed)!="test")throw new Exception("recover");
-                      File.Move(removed,original);app.UpdateFiles(row.Cells[1]);
+                      File.Move(removed,originalAttachment);app.UpdateFiles(row.Cells[1]);
                       using(var reader=new Form()){
                           app.Show();var pending=Independent(reader);Application.DoEvents();app.grid.CurrentCell=row.Cells[1];
                           if(!app.Enabled||pending.IsCompleted||!reader.Visible||!app.grid.BeginEdit(true))throw new Exception("modeless edit");
